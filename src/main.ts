@@ -7,7 +7,7 @@ import { Channel, invoke } from "@tauri-apps/api/core";
 import { emit, listen } from "@tauri-apps/api/event";
 import { getCurrentWindow, LogicalPosition, LogicalSize } from "@tauri-apps/api/window";
 import { WebviewWindow } from "@tauri-apps/api/webviewWindow";
-import type { AppState, Broadcast, Imported, LiveAgent, Peek, Project, WinView, RoomsSnapshot, Session, Target, TLayout, TmuxSession, ToolButton, Workspace } from "./types";
+import type { AppState, Broadcast, Imported, LiveAgent, Peek, Project, ViewMode, WinView, RoomsSnapshot, Session, Target, TLayout, TmuxSession, ToolButton, Workspace } from "./types";
 import * as L from "./layout";
 import { baseName, defaultState, ensureDefaultProject, groupFromHandle, migrate } from "./defaults";
 import { h, modal, ask, toast } from "./ui";
@@ -756,6 +756,8 @@ function setFocus(id: string) {
     renderStage();
   }
   if (S.ui.broadcast !== "off") renderHeads();
+  if (viewMode() === "tabs" && rt && !rt.pane.isConnected) renderStage();
+  else if (viewMode() === "tabs") renderSessionTabs();
   document.querySelectorAll(".pane").forEach((p) => p.classList.toggle("focused", (p as HTMLElement).dataset.id === id));
   rt?.term?.focus();
   renderSidebar();
@@ -956,8 +958,62 @@ function roomsView(): HTMLElement[] {
 
 const wsEls = new Map<string, HTMLElement>();
 const tabsEl = h("nav", { id: "tabs" });
+/** second row in tab view: one tab per session */
+const stabsEl = h("nav", { id: "stabs" });
 const areaEl = h("div", { id: "wsarea" });
-stage.append(tabsEl, areaEl);
+stage.append(tabsEl, stabsEl, areaEl);
+
+// ---- view mode: split tree, or one session per tab (sidebar can be hidden; all from the top bar)
+function viewMode(): ViewMode {
+  return (VIEW.kind === "main" ? S.ui.viewMode : S.windows.find((w) => w.label === LABEL)?.mode) || "split";
+}
+function setViewMode(m: ViewMode) {
+  if (VIEW.kind === "main") S.ui.viewMode = m;
+  else { const e = S.windows.find((w) => w.label === LABEL); if (e) e.mode = m; }
+  zoomedId = undefined;
+  save();
+  renderAll();
+  if (focusedId) setFocus(focusedId);
+}
+/** the session shown full-size in tab view: focused one if it's in this tab, else last/first */
+function soloOf(vt: VTab): string | undefined {
+  const ids = L.leaves(vt.host.layout);
+  if (focusedId && ids.includes(focusedId)) return focusedId;
+  const last = lastFocus.get(vt.wid);
+  return last && ids.includes(last) ? last : ids[0];
+}
+function cycleSession(d: number) {
+  const vt = activeTab();
+  if (!vt) return;
+  const ids = L.leaves(vt.host.layout);
+  const i = ids.indexOf(focusedId || "");
+  const n = ids[(i + d + ids.length) % ids.length];
+  if (n) setFocus(n);
+}
+
+function renderSessionTabs() {
+  const vt = activeTab();
+  const on = viewMode() === "tabs" && !!vt;
+  document.body.classList.toggle("tabview", on);
+  if (!on) return void stabsEl.replaceChildren();
+  const solo = soloOf(vt!);
+  stabsEl.replaceChildren(
+    ...L.leaves(vt!.host.layout).map((id) => {
+      const s = sess(id);
+      if (!s) return "";
+      const rt = RT.get(id);
+      const t = h("div", {
+        class: `stab ${id === solo ? "active" : ""} ${rt?.attention ? "attention" : ""}`,
+        title: `${handle(s)} · ${proj(s.projectId)?.name ?? ""}${s.group ? " / " + s.group : ""}\nCtrl+Tab / Ctrl+Shift+Tab`,
+        onclick: () => setFocus(id), oncontextmenu: (e: MouseEvent) => sessMenu(e, s),
+        onauxclick: (e: MouseEvent) => e.button === 1 && s.profile === "shell" && closePane(s),
+      }, [dot(id), h("span", { class: "stab-n" }, [s.hibernated ? `💤 ${s.name}` : s.name]), s.watch?.on ? h("span", { class: "eye-s" }, ["👁"]) : ""]);
+      return t;
+    }),
+    h("button", { class: "tab-add", title: "new agent (Ctrl+Shift+A)", onclick: () => editSession(undefined, vt!.wid, undefined, VIEW.kind === "project" ? vt!.key : undefined) }, ["+"]),
+    h("button", { class: "tab-add", title: "new shell", onclick: () => newShell(focusedId, "row", vt!.wid) }, ["$"]),
+  );
+}
 
 interface VTab { key: string; name: string; host: { layout?: L.LNode }; sessions: Session[]; wid: string; w?: Workspace }
 
@@ -981,6 +1037,8 @@ function renderTabs() {
   const act = activeTab();
   tabsEl.replaceChildren(
     h("button", { class: "tb-side", title: "toggle sidebar (Ctrl+Shift+B)", onclick: toggleSidebar }, ["☰"]),
+    h("button", { class: "tb-side", title: viewMode() === "tabs" ? "switch to split view (Ctrl+Shift+L)" : "switch to tab view: one session per tab (Ctrl+Shift+L)",
+      onclick: () => setViewMode(viewMode() === "tabs" ? "split" : "tabs") }, [viewMode() === "tabs" ? "▦" : "▭"]),
     ...tabs.map((vt, i) => {
       const list = vt.sessions;
       const busy = list.filter((x) => RT.get(x.id)?.status === "busy").length;
@@ -1001,6 +1059,7 @@ function renderTabs() {
     VIEW.kind === "main" ? h("button", { class: "tab-add", title: "new tab (Ctrl+Shift+T)", onclick: addWorkspace }, ["+"]) : "",
     VIEW.kind !== "main" ? h("span", { class: "tab-hint" }, ["own window · close it to hand its agents back to the main window"]) : "",
   );
+  renderSessionTabs();
 }
 
 function activate(key: string) {
@@ -1044,7 +1103,8 @@ function renderStage() {
     vt.host.layout = L.reconcile(vt.host.layout, list.map((x) => x.id));
     const active = vt.key === act?.key;
     el.classList.toggle("active", active);
-    const tree = zoomedId && active && list.some((x) => x.id === zoomedId) ? L.leaf(zoomedId) : vt.host.layout;
+    const solo = viewMode() === "tabs" ? soloOf(vt) : zoomedId && active && list.some((x) => x.id === zoomedId) ? zoomedId : undefined;
+    const tree = solo ? L.leaf(solo) : vt.host.layout;
     if (tree) L.render(el, tree, (sid) => RT.get(sid)?.pane, () => (save(), RT.forEach((_, id) => fitSoon(id))));
     else el.replaceChildren(h("div", { class: "empty" }, [
       h("p", {}, [`${vt.name} is empty.`]),
@@ -1583,8 +1643,19 @@ function settingsDialog() {
 
 // ---------------------------------------------------------------- keys
 
-/** Terminator-compatible keybindings (plus a few Tyotor ones). */
+/** Each key event is handled once, whether it arrives via xterm's key handler or the
+ *  window listener (it reaches both when a terminal has focus). */
+const keySeen = new WeakMap<KeyboardEvent, boolean>();
 function globalKey(e: KeyboardEvent): boolean {
+  const prev = keySeen.get(e);
+  if (prev !== undefined) return prev;
+  const r = globalKeyImpl(e);
+  keySeen.set(e, r);
+  return r;
+}
+
+/** Terminator-compatible keybindings (plus a few Tyotor ones). */
+function globalKeyImpl(e: KeyboardEvent): boolean {
   const cs = e.ctrlKey && e.shiftKey && !e.altKey;
   const f = sess(focusedId);
   const arrows: Record<string, [number, number]> = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
@@ -1601,6 +1672,7 @@ function globalKey(e: KeyboardEvent): boolean {
     return true;
   }
   if (e.altKey && e.shiftKey && !e.ctrlKey && (e.code === "ArrowUp" || e.code === "ArrowDown")) return jumpPrompt(e.code === "ArrowUp"), true;
+  if (e.ctrlKey && !e.altKey && e.code === "Tab") return cycleSession(e.shiftKey ? -1 : 1), true;
   if (e.altKey && !e.ctrlKey && !e.shiftKey && arrows[e.code]) return focusDir(...arrows[e.code]), true;
   if (e.altKey && !e.ctrlKey && !e.shiftKey && e.code === "KeyA") return setBroadcast("all"), true;
   if (e.altKey && !e.ctrlKey && !e.shiftKey && e.code === "KeyG") return setBroadcast("group"), true;
@@ -1628,6 +1700,7 @@ function globalKey(e: KeyboardEvent): boolean {
     }
     case "KeyA": return editSession(undefined, S.activeWorkspace, focusedId ? { at: focusedId, dir: "row" } : undefined), true;
     case "KeyB": return toggleSidebar(), true;
+    case "KeyL": return setViewMode(viewMode() === "tabs" ? "split" : "tabs"), true;
     case "KeyR": return restoreAll(S.activeWorkspace), true;
   }
   return false;

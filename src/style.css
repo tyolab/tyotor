@@ -170,3 +170,13 @@ option, optgroup { background: var(--panel2); color: var(--fg); }
 #sidebar .row.elsewhere { opacity: .55; }
 #sidebar .row.elsewhere .nm::after { content: " ⧉"; color: var(--dim); }
 .tab-hint { margin-left: auto; align-self: center; color: var(--dim); font-size: 11px; padding-right: 8px; }
+
+/* tab view: one session per tab, second row in the top bar */
+#stabs { display: none; gap: 2px; background: var(--panel2); border-bottom: 1px solid var(--line); padding: 3px 4px 0; overflow-x: auto; flex: none; }
+body.tabview #stabs { display: flex; align-items: stretch; }
+.stab { display: flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 6px 6px 0 0; cursor: pointer; color: var(--dim); white-space: nowrap; user-select: none; font-size: 12px; max-width: 220px; }
+.stab:hover { color: var(--fg); }
+.stab.active { background: var(--bg); color: var(--fg); }
+.stab.attention .stab-n::after { content: " ●"; color: var(--accent); font-size: 9px; }
+.stab-n { overflow: hidden; text-overflow: ellipsis; }
+#stabs .tab-add { border: none; background: none; color: var(--dim); }

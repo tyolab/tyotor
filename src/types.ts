@@ -53,7 +53,11 @@ export interface WinView {
   h?: number;
   /** X11 virtual desktop index */
   desktop?: number;
+  /** split view or one-session-per-tab view */
+  mode?: ViewMode;
 }
+
+export type ViewMode = "split" | "tabs";
 
 export interface Session {
   id: string;
@@ -151,7 +155,9 @@ export interface AppState {
   settings: Settings;
   activeWorkspace?: string;
   ui: { toolbarX: number; toolbarY: number; toolbarTarget: Target; toolbarCollapsed: boolean; broadcast: Broadcast; sidebar: boolean; sideView: "tabs" | "rooms";
-    mainGeom?: { x?: number; y?: number; w?: number; h?: number; desktop?: number } };
+    mainGeom?: { x?: number; y?: number; w?: number; h?: number; desktop?: number };
+    /** main window's view mode (pop-outs keep theirs in WinView.mode) */
+    viewMode?: ViewMode };
 }
 
 export interface LiveAgent {

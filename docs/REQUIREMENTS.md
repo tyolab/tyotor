@@ -48,6 +48,13 @@ A Terminator-class terminal built for fleets of named agents: **a better Termina
   "tyostocks"), and the group comes from the Parley handle.
 - R1b.6 The sidebar hides the project level when a workspace only has its Default project.
 
+### G1d. Tab view (must)
+- R1d.1 Per window, toggle between **split view** (the split tree) and **tab view** (one session per tab
+  in a second top-bar row: status dot, name, 👁, attention marker; right-click for the session menu).
+  ▦/▭ button or `Ctrl+Shift+L`. The split layout is kept while in tab view.
+- R1d.2 `Ctrl+Tab` / `Ctrl+Shift+Tab` cycle sessions, `Ctrl+PgUp/PgDn` cycle workspaces, so with the sidebar
+  hidden everything is reachable from the top bar.
+
 ### G1c. Multiple windows (must)
 - R1c.1 Any workspace or project can be opened in **its own OS window** ("⧉ Open in its own window").
   The main window shows everything that isn't popped out.
