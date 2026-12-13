@@ -18,6 +18,11 @@ use std::time::{Duration, Instant};
 
 pub const SUPERVISOR: &str = "supervisor";
 
+/// tmux `-e` args so sessions we create see the same state file (custom TYOTOR_STATE).
+fn state_env() -> Vec<String> {
+    std::env::var("TYOTOR_STATE").map(|v| vec!["-e".into(), format!("TYOTOR_STATE={v}")]).unwrap_or_default()
+}
+
 pub fn load() -> Value {
     std::fs::read_to_string(crate::state_path())
         .ok()
@@ -205,6 +210,7 @@ pub fn restore() {
     }
     save(&st);
     ensure_supervisor(&set);
+    ensure_reach_entry(&st, &set);
     for j in jobs {
         let _ = j.join();
     }
@@ -218,10 +224,37 @@ pub fn ensure_supervisor(set: &pty::Settings) {
     // respawn loop: the console never stays dead
     let cmd = format!("while :; do {} console; sleep 1; done", pty::sh_quote(&exe));
     let _ = tmux(set)
-        .args(["new-session", "-d", "-s", SUPERVISOR, "-x", "80", "-y", "30", "sh", "-c", &cmd])
+        .args(["new-session", "-d", "-s", SUPERVISOR, "-x", "80", "-y", "30"])
+        .args(state_env())
+        .args(["sh", "-c", &cmd])
         .args([";", "set-option", "-t", SUPERVISOR, "status", "on"])
         .args([";", "set-option", "-t", SUPERVISOR, "status-left", " Tyotor supervisor "])
         .args([";", "set-option", "-t", SUPERVISOR, "status-right", "F12/Alt+0: back here · F12 here: detach "])
+        .stderr(Stdio::null())
+        .status();
+}
+
+pub const REACH_ENTRY: &str = "tyotor";
+
+/// One session on the user's DEFAULT tmux server, named `tyotor`, running `tyotor remote`.
+/// Tools that only see the default server (Reach Sessions today) list it, so one tap opens
+/// the supervisor console. The outer session is made transparent: no prefix (Claude's
+/// Ctrl+B and friends reach the agent), no status line, no mouse capture.
+pub fn ensure_reach_entry(st: &Value, set: &pty::Settings) {
+    if st["settings"]["reachEntry"] == json!(false) || !pty::own_socket(set) || pty::tmux_has(&None, REACH_ENTRY) {
+        return;
+    }
+    let exe = std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_else(|_| "tyotor".into());
+    let cmd = format!("while :; do {} remote; sleep 1; done", pty::sh_quote(&exe));
+    let _ = Command::new("tmux")
+        .env_remove("TMUX")
+        .args(["new-session", "-d", "-s", REACH_ENTRY, "-x", "80", "-y", "30"])
+        .args(state_env())
+        .args(["sh", "-c", &cmd])
+        .args([";", "set-option", "-t", REACH_ENTRY, "prefix", "None"])
+        .args([";", "set-option", "-t", REACH_ENTRY, "prefix2", "None"])
+        .args([";", "set-option", "-t", REACH_ENTRY, "status", "off"])
+        .args([";", "set-option", "-t", REACH_ENTRY, "mouse", "off"])
         .stderr(Stdio::null())
         .status();
 }
@@ -236,7 +269,9 @@ fn switch_to(set: &pty::Settings, name: &str) {
     if in_our_tmux(set) {
         let _ = tmux(set).args(["switch-client", "-t", &format!("={name}")]).status();
     } else {
-        let _ = tmux(set).args(["attach-session", "-t", &format!("={name}")]).status();
+        // may be nested inside another tmux server (e.g. the Reach entry session): tmux
+        // refuses to attach while $TMUX is set
+        let _ = tmux(set).env_remove("TMUX").args(["attach-session", "-t", &format!("={name}")]).status();
     }
 }
 
@@ -252,7 +287,7 @@ pub fn remote() {
     #[cfg(unix)]
     if !in_our_tmux(&set) {
         use std::os::unix::process::CommandExt;
-        let err = tmux(&set).args(["attach-session", "-t", &format!("={SUPERVISOR}")]).exec();
+        let err = tmux(&set).env_remove("TMUX").args(["attach-session", "-t", &format!("={SUPERVISOR}")]).exec();
         eprintln!("tmux: {err}");
         return;
     }

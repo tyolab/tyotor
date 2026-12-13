@@ -120,9 +120,15 @@ fn expand_home(p: &str) -> String {
     }
 }
 
-/// tmux session names may not contain '.' or ':'.
+/// Session names usable everywhere: tmux forbids '.' and ':', and Reach Sessions accepts
+/// `^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$` — so: ASCII alnum, '_' and '-', alnum first, <= 64.
 pub fn tmux_safe(s: &str) -> String {
-    s.chars().map(|c| if c.is_alphanumeric() || "-_#@+=".contains(c) { c } else { '_' }).collect()
+    let mut out: String = s.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect();
+    if !out.chars().next().map(|c| c.is_ascii_alphanumeric()).unwrap_or(false) {
+        out.insert(0, 'a');
+    }
+    out.truncate(64);
+    out
 }
 
 /// Tyotor's own tmux config, used when running on a dedicated socket (the default).
@@ -135,6 +141,8 @@ unbind C-b
 # console itself it detaches. The Tyotor GUI never sends these keys.
 bind -n F12 if-shell -F '#{==:#{session_name},supervisor}' 'detach-client' 'switch-client -t =supervisor'
 bind -n M-0 if-shell -F '#{==:#{session_name},supervisor}' 'detach-client' 'switch-client -t =supervisor'
+# typeable fallback for phone keyboards (Ctrl is on every mobile key bar): Ctrl+] = back to console
+bind -n C-] switch-client -t =supervisor
 # size windows to whichever client (desk or phone) was used last
 set -g window-size latest
 set -g status off
@@ -307,6 +315,13 @@ pub fn tmux_create(plan: &Plan, settings: &Settings, id: &str, cols: u16, rows: 
         }
     }
     c.args([";", "set-option", "-t", t, "@tyotor_id", id]);
+    // friendly labels for other tools (e.g. Reach): #{@tyotor_name} / #{@tyotor_agent}
+    for (k, v) in &plan.env {
+        if k == "TYOTOR_NAME" || k == "PARLEY_AGENT" {
+            let opt = if k == "TYOTOR_NAME" { "@tyotor_name" } else { "@tyotor_agent" };
+            c.args([";", "set-option", "-t", t, opt, v]);
+        }
+    }
     for k in ["TERMINATOR_UUID", "TERMINATOR_DBUS_NAME", "TERMINATOR_DBUS_PATH", "TMUX", "TMUX_PANE"] {
         c.env_remove(k);
     }
@@ -530,5 +545,7 @@ mod tests {
     #[test]
     fn tmux_names() {
         assert_eq!(tmux_safe("work3-agent.asx:1"), "work3-agent_asx_1");
+        assert_eq!(tmux_safe("work3-agent-ai#5"), "work3-agent-ai_5");
+        assert_eq!(tmux_safe("_x"), "a_x");
     }
 }

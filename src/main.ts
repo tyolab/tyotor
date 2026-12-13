@@ -114,7 +114,8 @@ function ensureTerm(s: Session): Terminal {
   term.onResize(({ cols, rows }) => rt.running && invoke("pty_resize", { id: s.id, cols, rows }).catch(() => {}));
   term.attachCustomKeyEventHandler((e) => {
     if (e.type !== "keydown") return true;
-    if (e.code === "F12") return false; // our tmux server's detach key — never send it from the GUI
+    // our tmux server's console keys — never send them from the GUI
+    if (e.code === "F12" || (e.altKey && e.code === "Digit0") || (e.ctrlKey && e.code === "BracketRight")) return false;
     if (e.ctrlKey && e.shiftKey && e.code === "KeyC") {
       navigator.clipboard.writeText(term.getSelection());
       return false;

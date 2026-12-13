@@ -178,7 +178,9 @@ pub fn run() {
             // the supervisor console session, so remote access is always one `tyotor remote` away
             let st = headless::load();
             if st["settings"]["backend"].as_str().unwrap_or("tmux") == "tmux" {
-                headless::ensure_supervisor(&headless::settings(&st));
+                let set = headless::settings(&st);
+                headless::ensure_supervisor(&set);
+                headless::ensure_reach_entry(&st, &set);
             }
             Ok(())
         })
