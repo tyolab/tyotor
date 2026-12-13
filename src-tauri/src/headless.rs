@@ -505,3 +505,93 @@ pub fn console() {
         msg = r.unwrap_or_else(|e| format!("error: {e}"));
     }
 }
+
+
+/// `tyotor add …`: put an existing agent conversation on the deck under a project (created
+/// if missing). With a running GUI it's handed over (the GUI owns state, and `--start`
+/// resumes it in the owning window); without one, state is written directly.
+pub fn add_cli(args: &[String]) {
+    let mut req = json!({"cmd": "add-session", "profile": "claude"});
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        let key = match a.as_str() {
+            "--project" | "-p" => "project",
+            "--workspace" | "-w" => "workspace",
+            "--name" | "-n" => "name",
+            "--sid" | "--session-id" => "sid",
+            "--handle" | "--agent" => "handle",
+            "--cwd" | "--dir" => "cwd",
+            "--project-dir" => "projectDir",
+            "--group" | "-g" => "group",
+            "--profile" => "profile",
+            "--rooms" => "rooms",
+            "--args" => "args",
+            "--job" => "job",
+            "--start" => {
+                req["start"] = json!(true);
+                continue;
+            }
+            other => {
+                eprintln!("tyotor add: unknown option {other}");
+                return;
+            }
+        };
+        req[key] = json!(it.next().cloned().unwrap_or_default());
+    }
+    for k in ["project", "name", "sid"] {
+        if req[k].as_str().unwrap_or("").is_empty() {
+            eprintln!("tyotor add: --{k} is required");
+            return;
+        }
+    }
+    if let Ok(pong) = ctl::request(json!({"cmd": "ping"})) {
+        if !pong["caps"].as_array().map(|c| c.iter().any(|x| x == "add-session")).unwrap_or(false) {
+            eprintln!("tyotor add: the running Tyotor is an older build. Close all its windows (agents keep running) and run this again.");
+            return;
+        }
+        match ctl::request(req.clone()) {
+            Ok(_) => println!("added '{}' to project '{}' (via the running Tyotor)", str_(&req, "name"), str_(&req, "project")),
+            Err(e) => eprintln!("tyotor add: {e}"),
+        }
+        return;
+    }
+    // headless: edit state directly
+    let mut st = load();
+    let pname = str_(&req, "project");
+    let pid = st["projects"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|p| str_(p, "name").eq_ignore_ascii_case(&pname))
+        .map(|p| (str_(p, "id"), str_(p, "workspaceId")));
+    let (pid, wid) = pid.unwrap_or_else(|| {
+        let wid = format!("ws-{}", &uuid::Uuid::new_v4().to_string()[..8]);
+        let pid = format!("pj-{}", &uuid::Uuid::new_v4().to_string()[..8]);
+        let dir = crate::extras::find_project_dir(pname.clone()).unwrap_or_default();
+        if !st["workspaces"].is_array() {
+            st["workspaces"] = json!([]);
+        }
+        if !st["projects"].is_array() {
+            st["projects"] = json!([]);
+        }
+        st["workspaces"].as_array_mut().unwrap().push(json!({"id": wid, "name": pname, "cols": 0}));
+        let projs = st["projects"].as_array_mut().unwrap();
+        projs.push(json!({"id": format!("{pid}-d"), "name": "Default", "workspaceId": wid, "isDefault": true, "cwd": "", "order": 0}));
+        projs.push(json!({"id": pid, "name": pname, "workspaceId": wid, "cwd": dir, "order": 1}));
+        (pid, wid)
+    });
+    let rooms: Vec<String> = str_(&req, "rooms").split(',').map(|r| r.trim().to_string()).filter(|r| !r.is_empty()).collect();
+    let sess = json!({
+        "id": format!("s-{}", &uuid::Uuid::new_v4().to_string()[..8]),
+        "name": str_(&req, "name"), "agent": req["handle"], "profile": str_(&req, "profile"),
+        "workspaceId": wid, "projectId": pid, "group": str_(&req, "group"), "cwd": str_(&req, "cwd"),
+        "args": str_(&req, "args").split_whitespace().collect::<Vec<_>>(), "sessionId": str_(&req, "sid"),
+        "launchedBefore": true, "autostart": true, "rooms": rooms, "order": 0,
+    });
+    if !st["sessions"].is_array() {
+        st["sessions"] = json!([]);
+    }
+    st["sessions"].as_array_mut().unwrap().push(sess);
+    save(&st);
+    println!("added '{}' to project '{}' (state written; start Tyotor or `tyotor restore`)", str_(&req, "name"), pname);
+}

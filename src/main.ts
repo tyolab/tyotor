@@ -218,6 +218,42 @@ async function handleOpenWindow(r: OpenReq, firstLaunch: boolean) {
   await popOut("workspace", w.id, r.desktop);
 }
 
+// ---- `tyotor add`: an existing conversation onto the deck (main window coordinates)
+interface AddReq { project: string; workspace?: string; name: string; sid: string; handle?: string; cwd?: string; projectDir?: string;
+  group?: string; profile?: string; rooms?: string; args?: string; job?: string; start?: boolean }
+
+async function addSessionReq(r: AddReq) {
+  if (VIEW.kind !== "main") return;
+  let p = S.projects.find((x) => x.name.toLowerCase() === r.project.toLowerCase() && !x.isDefault);
+  if (!p) {
+    const cwd = r.projectDir || (await invoke<string | null>("find_project_dir", { name: r.project })) || "";
+    let w = S.workspaces.find((x) => x.name.toLowerCase() === (r.workspace || r.project).toLowerCase());
+    if (!w) (w = { id: uid("ws"), name: r.workspace || r.project, cols: 0 }), S.workspaces.push(w), defProject(w.id);
+    p = { id: uid("pj"), name: r.project, workspaceId: w.id, cwd, profile: "claude", order: Date.now() };
+    S.projects.push(p);
+  }
+  if (r.projectDir) p.cwd = r.projectDir;
+  const fields = {
+    name: r.name, agent: r.handle || undefined, profile: r.profile || "claude", workspaceId: p.workspaceId, projectId: p.id,
+    group: r.group || "", cwd: r.cwd || p.cwd || HOME, args: (r.args || "").split(/\s+/).filter(Boolean),
+    rooms: (r.rooms || "").split(",").map((x) => x.trim()).filter(Boolean), job: r.job || undefined,
+  };
+  let s = S.sessions.find((x) => x.sessionId === r.sid);
+  if (s) Object.assign(s, fields);
+  else {
+    s = { id: uid("s"), ...fields, sessionId: r.sid, launchedBefore: true, autostart: true, order: Date.now() };
+    S.sessions.push(s);
+  }
+  saveNow();
+  renderAll();
+  toast(`added ${r.name} to ${p.name}`);
+  if (r.start) emit("start-session", { id: s.id });
+}
+listen<{ id: string }>("start-session", (ev) => {
+  const s = sess(ev.payload.id);
+  if (s && mine(s) && !RT.get(s.id)?.running) start(s);
+});
+
 /** Move a whole project (and its agents) into another workspace. */
 function moveProject(p: Project, wid: string) {
   p.workspaceId = wid;
@@ -630,6 +666,7 @@ listen<{ cmd: string; id?: string; text?: string }>("ctl", async (ev) => {
   const s = sess(id);
   if (cmd === "restore") return restoreAll();
   if (cmd === "open-window") return handleOpenWindow(ev.payload as unknown as OpenReq, false);
+  if (cmd === "add-session") return addSessionReq(ev.payload as unknown as AddReq);
   if (cmd === "rooms-changed") return void (clearTimeout(pokeTimer), (pokeTimer = window.setTimeout(refreshRooms, 1500)));
   if (!s) return;
   if (!mine(s)) return; // the owning window handles it
