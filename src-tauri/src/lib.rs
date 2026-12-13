@@ -221,9 +221,19 @@ pub fn run() {
     }
     // Single instance: if Tyotor is already running, ask it for a window on this desktop.
     let req = window_request();
-    if ctl::gui_running() {
+    if let Ok(pong) = ctl::request(serde_json::json!({"cmd": "ping"})) {
+        let caps: Vec<String> = serde_json::from_value(pong["caps"].clone()).unwrap_or_default();
+        if !caps.iter().any(|c| c == "open-window") {
+            let msg = "Tyotor is already running, but it's an older build that can't open windows on request. Close all Tyotor windows (agents keep running in tmux) and start it again.";
+            eprintln!("tyotor: {msg}");
+            extras::desktop_notify("Tyotor".into(), msg.into());
+            return;
+        }
         match ctl::request(req.clone()) {
-            Ok(_) => return,
+            Ok(_) => {
+                eprintln!("tyotor: asked the running instance for a window on this desktop");
+                return;
+            }
             Err(e) => eprintln!("tyotor: running instance didn't answer ({e}); starting anyway"),
         }
     }
@@ -251,6 +261,7 @@ pub fn run() {
             load_state,
             save_state,
             launch_request,
+            extras::find_project_dir,
             import_running,
             home_dir,
             pty::pty_spawn,

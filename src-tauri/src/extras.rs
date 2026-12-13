@@ -326,3 +326,58 @@ pub fn win_desktop_set(title: String, desktop: i64) -> bool {
 pub fn desktop_count() -> i64 {
     xdo(&["get_num_desktops"]).and_then(|s| s.parse().ok()).unwrap_or(0)
 }
+
+
+// ---------------------------------------------------------------- project directory discovery
+
+/// Find a directory called `name` (case-insensitive) under the usual roots, for
+/// `tyotor --project NAME` on a project that doesn't exist yet. Prefers git repos, then
+/// the shortest path. Bounded depth; skips heavy dirs.
+#[tauri::command]
+pub fn find_project_dir(name: String) -> Option<String> {
+    let want = name.to_lowercase();
+    let mut roots = vec![dirs::home_dir().unwrap_or_default()];
+    for r in ["/data", "/srv", "/opt/src"] {
+        if std::path::Path::new(r).is_dir() {
+            roots.push(r.into());
+        }
+    }
+    let mut hits: Vec<std::path::PathBuf> = vec![];
+    fn walk(d: &std::path::Path, want: &str, depth: u8, hits: &mut Vec<std::path::PathBuf>) {
+        if depth == 0 || hits.len() > 20 {
+            return;
+        }
+        let Ok(rd) = std::fs::read_dir(d) else { return };
+        for e in rd.flatten() {
+            let p = e.path();
+            if !e.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+                continue;
+            }
+            let n = e.file_name().to_string_lossy().to_lowercase();
+            if n.starts_with('.') || ["node_modules", "target", "dist", "build", "venv", "__pycache__", "snap"].contains(&n.as_str()) {
+                continue;
+            }
+            if n == want {
+                hits.push(p.clone());
+            }
+            walk(&p, want, depth - 1, hits);
+        }
+    }
+    for r in &roots {
+        walk(r, &want, 5, &mut hits);
+    }
+    // rank: has agent history (Claude ran there) > most recently active repo > shorter path
+    let claude = dirs::home_dir().unwrap_or_default().join(".claude/projects");
+    let enc = |p: &std::path::Path| p.display().to_string().replace(['/', '.'], "-");
+    let active = |p: &std::path::Path| -> u64 {
+        ["index", "HEAD", "FETCH_HEAD"]
+            .iter()
+            .filter_map(|f| std::fs::metadata(p.join(".git").join(f)).ok()?.modified().ok())
+            .filter_map(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_secs())
+            .max()
+            .unwrap_or(0)
+    };
+    hits.sort_by_key(|p| (!claude.join(enc(p)).exists(), std::cmp::Reverse(active(p)), p.components().count()));
+    hits.first().map(|p| p.display().to_string())
+}

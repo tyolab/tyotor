@@ -7,6 +7,9 @@ use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::time::Duration;
 
+/// What this instance understands over ctl (bump when adding commands).
+pub const CAPS: &[&str] = &["open-window", "open-window-create"];
+
 pub fn sock_path() -> PathBuf {
     let base = dirs::runtime_dir().unwrap_or_else(std::env::temp_dir);
     base.join(format!("tyotor-{}.sock", whoami()))
@@ -66,7 +69,8 @@ pub fn serve(app: tauri::AppHandle) {
                 }
                 let req: Value = serde_json::from_str(&line).unwrap_or(json!({}));
                 let reply = if req["cmd"] == "ping" {
-                    json!({"ok": true, "gui": true})
+                    // caps let a newer launcher detect an older running instance
+                    json!({"ok": true, "gui": true, "caps": CAPS})
                 } else {
                     let _ = app.emit("ctl", req);
                     json!({"ok": true, "queued": true})

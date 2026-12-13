@@ -190,12 +190,23 @@ async function handleOpenWindow(r: OpenReq, firstLaunch: boolean) {
   const find = <T extends { id: string; name: string }>(xs: T[], n: string) =>
     xs.find((x) => x.id === n) || xs.find((x) => x.name.toLowerCase() === n.toLowerCase());
   if (r.project) {
-    const p = find(S.projects, r.project);
-    return p ? openOrMove("project", p.id, r.desktop) : toast(`no project "${r.project}"`);
+    let p = find(S.projects, r.project);
+    if (!p) {
+      // new project: its own workspace, directory found on disk (e.g. /data/…/tyoman)
+      const cwd = (await invoke<string | null>("find_project_dir", { name: r.project })) || "";
+      const w: Workspace = { id: uid("ws"), name: r.project, cols: 0 };
+      S.workspaces.push(w);
+      defProject(w.id);
+      p = { id: uid("pj"), name: r.project, workspaceId: w.id, cwd, profile: "claude", order: Date.now() };
+      S.projects.push(p);
+      invoke("desktop_notify", { title: "Tyotor", body: `New project "${r.project}"${cwd ? " in " + cwd : ""}. Add agents with + Agent.` });
+    }
+    return openOrMove("project", p.id, r.desktop);
   }
   if (r.workspace) {
-    const w = find(S.workspaces, r.workspace);
-    return w ? openOrMove("workspace", w.id, r.desktop) : toast(`no workspace "${r.workspace}"`);
+    let w = find(S.workspaces, r.workspace);
+    if (!w) (w = { id: uid("ws"), name: r.workspace, cols: 0 }), S.workspaces.push(w), defProject(w.id);
+    return openOrMove("workspace", w.id, r.desktop);
   }
   if (firstLaunch && !r.new) return; // a plain first launch *is* the main window
   // plain second launch: a new, empty workspace in its own window on that desktop
