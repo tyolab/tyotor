@@ -140,3 +140,11 @@ table.imp input:not([type=checkbox]) { width: 100%; padding: 3px 5px; }
 
 .pane-head .exit { font-size: 11px; color: var(--idle); }
 .pane-head .exit.bad { color: var(--bad); }
+
+/* hierarchy: workspace → project → group → session */
+.proj { margin-left: 4px; }
+.proj-head { display: flex; gap: 6px; align-items: center; padding: 2px 6px 2px 12px; cursor: pointer; font-size: 12px; font-weight: 600; color: #b9c3d6; }
+.proj-head:hover { color: var(--fg); }
+.proj-ic { color: var(--dim); font-size: 10px; }
+.proj .grp-name { padding-left: 30px; }
+.proj .row { padding-left: 18px; }

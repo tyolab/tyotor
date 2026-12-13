@@ -34,6 +34,20 @@ A Terminator-class terminal built for fleets of named agents: **a better Termina
 - R1.5 Restoring must **never put two processes on one conversation** (warn when importing agents that
   are still running elsewhere).
 
+### G1b. Hierarchy (must)
+**Workspace → Project → Group → Session.**
+- R1b.1 A **Workspace** is a tab and owns the split layout. On first run there's one workspace called "Default".
+- R1b.2 Every workspace has exactly one **Default project**, which can't be deleted (it can be renamed).
+  More **Projects** can be added. Each has a default directory, plus optional default agent profile, args and
+  intended rooms, which pre-fill new agents created in it.
+- R1b.3 **Groups** live inside a project, and **Sessions** (agents/shells) inside a group (group optional).
+- R1b.4 Every level is a target: command bar and broadcast can address group / project / workspace / all.
+  Project menu: add agent/shell, restore, hibernate idle, rename, default dir/rooms, move to another
+  workspace, delete (its sessions move to Default).
+- R1b.5 Imports place agents in projects by working directory (e.g. all traders in `tyostocks/` → project
+  "tyostocks"), and the group comes from the Parley handle.
+- R1b.6 The sidebar hides the project level when a workspace only has its Default project.
+
 ### G2. Naming & identity (must)
 - R2.1 Every session has a **display name** and a **Parley handle** (defaults to the name). The handle
   is exported as `PARLEY_AGENT`, plus `TYOTOR_NAME` and `TYOTOR_SESSION`.
@@ -171,6 +185,7 @@ A Terminator-class terminal built for fleets of named agents: **a better Termina
 - 2026-12-13 Jobs and intended rooms live in Tyotor. **Tyotor overrides Parley** for name and job.
 - 2026-12-13 Watch rooms is a per-session feature.
 - 2026-12-13 Borrow from Terminator/Kitty/Ghostty: notifications, shell integration, Terminator layout import (behaviour only; no GPL code).
+- 2026-12-13 Hierarchy: Workspace → (Default) Project → Group → Session.
 - 2026-12-13 Reach option 2 (Reach broker supports `tmux -L tyotor`, so every agent is its own Reach session): approved by Eric.
 
 ## 6. Open questions

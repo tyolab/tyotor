@@ -1,4 +1,4 @@
-import type { AppState, Profile, ToolButton } from "./types";
+import type { AppState, Profile, Project, ToolButton } from "./types";
 
 /**
  * Agent profiles: pure data, editable in Settings. Placeholders {sid} {name} {agent} {cwd}.
@@ -59,7 +59,8 @@ export const DEFAULT_TOOLBAR: ToolButton[] = [
 export function defaultState(): AppState {
   return {
     version: 1,
-    workspaces: [{ id: "ws-1", name: "Main", cols: 0 }],
+    workspaces: [{ id: "ws-1", name: "Default", cols: 0 }],
+    projects: [{ id: "pj-1", name: "Default", workspaceId: "ws-1", isDefault: true, cwd: "", order: 0 }],
     sessions: [],
     profiles: DEFAULT_PROFILES,
     toolbar: DEFAULT_TOOLBAR,
@@ -98,6 +99,14 @@ export function migrate(s: Partial<AppState>): AppState {
   for (const b of out.toolbar) if ((b.action as string) === "rejoin-rooms") (b.action = "join-intended"), (b.label = "Join intended rooms");
   if (!out.workspaces.length) out.workspaces = d.workspaces;
   out.sessions = out.sessions.map((x, i) => Object.assign({ rooms: [], args: [], autostart: true, order: i }, x));
+  // hierarchy: every workspace has a default project; every session belongs to a project
+  out.projects = out.projects ?? [];
+  for (const w of out.workspaces) ensureDefaultProject(out, w.id);
+  for (const s of out.sessions) {
+    const p = out.projects.find((x) => x.id === s.projectId);
+    if (!p || p.workspaceId !== s.workspaceId) s.projectId = ensureDefaultProject(out, s.workspaceId).id;
+  }
+  out.projects = out.projects.filter((p) => out.workspaces.some((w) => w.id === p.workspaceId));
   return out;
 }
 
@@ -108,3 +117,15 @@ export function groupFromHandle(h?: string): string {
   const parts = base.split("-").filter(Boolean);
   return parts[parts.length - 1] || "imported";
 }
+
+export function ensureDefaultProject(st: AppState, workspaceId: string): Project {
+  let p = st.projects.find((x) => x.workspaceId === workspaceId && x.isDefault);
+  if (!p) {
+    p = { id: `pj-${Math.random().toString(36).slice(2, 10)}`, name: "Default", workspaceId, isDefault: true, cwd: "", order: -1 };
+    st.projects.push(p);
+  }
+  return p;
+}
+
+/** "/data/tyolab/node/tyostocks" -> "tyostocks" */
+export const baseName = (p: string) => p.replace(/\/+$/, "").split("/").pop() || p;

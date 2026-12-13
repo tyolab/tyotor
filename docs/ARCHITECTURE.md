@@ -120,8 +120,9 @@ Implemented from these:
 
 ```ts
 AppState {
-  workspaces: [{ id, name, layout: LNode }]           // tab = Terminator tab
-  sessions:   [{ id, name, agent?, profile, workspaceId, group, cwd, args[],
+  workspaces: [{ id, name, layout: LNode }]           // tab = Terminator tab; owns the split tree
+  projects:   [{ id, name, workspaceId, isDefault?, cwd, profile?, args?, rooms?, order }]  // one default per workspace
+  sessions:   [{ id, name, agent?, profile, workspaceId, projectId, group, cwd, args[],
                  sessionId?, launchedBefore, tmuxName?, job?, rooms[] /*intended*/, autostart, hibernated?,
                  backend? /*per-session override*/, watch?: {on, rooms[], prompt?} }]
   profiles:   [{ id, command, args[], newArgs[], resumeArgs[], resumeLastArgs[] }]

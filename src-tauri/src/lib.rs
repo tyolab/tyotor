@@ -121,12 +121,14 @@ pub fn cli() -> bool {
                 .flatten()
                 .map(|w| (w["id"].as_str().unwrap_or("").into(), w["name"].as_str().unwrap_or("").into()))
                 .collect();
-            println!("{:<14} {:<12} {:<26} {:<9} {:<38} {:<24} {}", "WORKSPACE", "GROUP", "NAME", "PROFILE", "SESSION ID", "TMUX", "CWD");
-            for s in v["sessions"].as_array().into_iter().flatten() {
+            println!("{:<14} {:<14} {:<12} {:<26} {:<9} {:<38} {:<24} {}", "WORKSPACE", "PROJECT", "GROUP", "NAME", "PROFILE", "SESSION ID", "TMUX", "CWD");
+            for i in headless::ordered(&v) {
+                let s = &v["sessions"][i];
                 let g = |k: &str| s[k].as_str().unwrap_or("").to_string();
                 println!(
-                    "{:<14} {:<12} {:<26} {:<9} {:<38} {:<24} {}",
+                    "{:<14} {:<14} {:<12} {:<26} {:<9} {:<38} {:<24} {}",
                     ws.get(&g("workspaceId")).cloned().unwrap_or_default(),
+                    headless::project_name(&v, &g("projectId")),
                     g("group"),
                     g("name"),
                     g("profile"),

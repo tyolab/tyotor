@@ -60,6 +60,10 @@ fn kind_of(s: &Value) -> &'static str {
     }
 }
 
+pub fn project_name(st: &Value, id: &str) -> String {
+    st["projects"].as_array().into_iter().flatten().find(|p| p["id"] == json!(id)).map(|p| str_(p, "name")).unwrap_or_default()
+}
+
 pub fn tmux_name_of(s: &Value, set: &pty::Settings) -> String {
     s["tmuxName"].as_str().filter(|x| !x.is_empty()).map(String::from).unwrap_or_else(|| pty::default_tmux_name(&str_(s, "name"), set))
 }
@@ -68,10 +72,18 @@ pub fn tmux_name_of(s: &Value, set: &pty::Settings) -> String {
 pub fn ordered(st: &Value) -> Vec<usize> {
     let ws: Vec<String> = st["workspaces"].as_array().into_iter().flatten().map(|w| str_(w, "id")).collect();
     let ss = st["sessions"].as_array().cloned().unwrap_or_default();
+    let pj = st["projects"].as_array().cloned().unwrap_or_default();
+    // default project first, then project order
+    let prank = |id: &str| -> (i64, i64) {
+        pj.iter()
+            .find(|p| p["id"] == json!(id))
+            .map(|p| (if p["isDefault"] == json!(true) { 0 } else { 1 }, p["order"].as_f64().unwrap_or(0.0) as i64))
+            .unwrap_or((2, 0))
+    };
     let mut idx: Vec<usize> = (0..ss.len()).collect();
     idx.sort_by_key(|&i| {
         let w = ws.iter().position(|x| *x == str_(&ss[i], "workspaceId")).unwrap_or(usize::MAX);
-        (w, ss[i]["order"].as_f64().unwrap_or(0.0) as i64)
+        (w, prank(&str_(&ss[i], "projectId")), str_(&ss[i], "projectId"), ss[i]["order"].as_f64().unwrap_or(0.0) as i64)
     });
     idx
 }
@@ -364,12 +376,21 @@ pub fn console() {
         let mut o = String::from("\x1b[2J\x1b[H");
         o += &format!("\x1b[1;36mTyotor\x1b[0m · {} sessions · agents {} · GUI {}\n", order.len(), fmt_mem(total), if gui { "\x1b[32mon\x1b[0m" } else { "off" });
         let mut cur_ws = String::new();
+        let mut cur_pj = String::new();
         for (n, &i) in order.iter().enumerate() {
             let s = &st["sessions"][i];
             let w = ws.get(&str_(s, "workspaceId")).cloned().unwrap_or_default();
             if w != cur_ws {
                 o += &format!("\x1b[2m── {w} ──\x1b[0m\n");
                 cur_ws = w;
+                cur_pj.clear();
+            }
+            let pjn = project_name(&st, &str_(s, "projectId"));
+            if pjn != cur_pj {
+                if !pjn.is_empty() && pjn != "Default" {
+                    o += &format!("\x1b[2m   ▸ {pjn}\x1b[0m\n");
+                }
+                cur_pj = pjn;
             }
             let id = str_(s, "id");
             let tname = tmux_name_of(s, &set);

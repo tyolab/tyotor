@@ -5,9 +5,9 @@ import { FitAddon } from "@xterm/addon-fit";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import type { AppState, Broadcast, Imported, LiveAgent, RoomsSnapshot, Session, Target, TLayout, TmuxSession, ToolButton, Workspace } from "./types";
+import type { AppState, Broadcast, Imported, LiveAgent, Project, RoomsSnapshot, Session, Target, TLayout, TmuxSession, ToolButton, Workspace } from "./types";
 import * as L from "./layout";
-import { defaultState, groupFromHandle, migrate } from "./defaults";
+import { baseName, defaultState, ensureDefaultProject, groupFromHandle, migrate } from "./defaults";
 import { h, modal, ask, toast } from "./ui";
 
 // ---------------------------------------------------------------- state
@@ -56,6 +56,21 @@ const ws = (id?: string) => S.workspaces.find((w) => w.id === id);
 const sess = (id?: string) => S.sessions.find((s) => s.id === id);
 const inWs = (wid: string) => S.sessions.filter((s) => s.workspaceId === wid).sort((a, b) => a.order - b.order);
 const handle = (s: Session) => s.agent || s.name;
+
+// ---- hierarchy helpers: Workspace → Project → Group → Session
+const proj = (id?: string) => S.projects.find((p) => p.id === id);
+const projectsIn = (wid: string) =>
+  S.projects.filter((p) => p.workspaceId === wid).sort((a, b) => (a.isDefault ? -1 : b.isDefault ? 1 : a.order - b.order));
+const inProject = (pid: string) => S.sessions.filter((s) => s.projectId === pid).sort((a, b) => a.order - b.order);
+const defProject = (wid: string) => ensureDefaultProject(S, wid);
+/** project in `wid` for this directory, created (named after the dir) if `create` */
+function projectByCwd(wid: string, cwd: string, create = true): Project {
+  const hit = S.projects.find((p) => p.workspaceId === wid && p.cwd && p.cwd === cwd);
+  if (hit || !create || !cwd) return hit || defProject(wid);
+  const p: Project = { id: uid("pj"), name: baseName(cwd), workspaceId: wid, cwd, order: Date.now() };
+  S.projects.push(p);
+  return p;
+}
 
 // ---------------------------------------------------------------- terminals
 
@@ -282,7 +297,11 @@ async function restart(s: Session, fresh = false) {
 
 /** Bring every autostart session back — the whole point of the app. */
 async function restoreAll(onlyWs?: string) {
-  const list = S.workspaces.flatMap((w) => (onlyWs && w.id !== onlyWs ? [] : inWs(w.id))).filter((s) => s.autostart && !s.hibernated);
+  return restoreList(S.workspaces.flatMap((w) => (onlyWs && w.id !== onlyWs ? [] : inWs(w.id))));
+}
+
+async function restoreList(all: Session[]) {
+  const list = all.filter((s) => s.autostart && !s.hibernated);
   let n = 0;
   for (const s of list) {
     if (RT.get(s.id)?.running) continue;
@@ -593,7 +612,8 @@ function setFocus(id: string) {
 function broadcastTargets(src: Session): Session[] {
   const b = S.ui.broadcast;
   const pool = b === "off" ? [src]
-    : b === "group" ? S.sessions.filter((x) => x.workspaceId === src.workspaceId && x.group === src.group)
+    : b === "group" ? S.sessions.filter((x) => x.projectId === src.projectId && x.group === src.group)
+    : b === "project" ? S.sessions.filter((x) => x.projectId === src.projectId)
     : b === "workspace" ? inWs(src.workspaceId)
     : S.sessions;
   return pool.filter((x) => x.id === src.id || RT.get(x.id)?.running);
@@ -608,10 +628,11 @@ function setBroadcast(b: Broadcast) {
   toast(b === "off" ? "broadcast off" : `broadcasting keystrokes → ${b}`);
 }
 
-function moveTo(s: Session, wid: string, near?: string) {
+function moveTo(s: Session, wid: string, near?: string, projectId?: string) {
   const from = ws(s.workspaceId);
   if (from) from.layout = L.remove(from.layout, s.id);
   s.workspaceId = wid;
+  s.projectId = projectId && proj(projectId)?.workspaceId === wid ? projectId : defProject(wid).id;
   const to = ws(wid);
   if (to) to.layout = L.split(to.layout, near, s.id, "row");
 }
@@ -621,7 +642,8 @@ function targets(t: Target): Session[] {
   switch (t) {
     case "focused": return f ? [f] : [];
     case "selected": return S.sessions.filter((s) => selected.has(s.id));
-    case "group": return f ? S.sessions.filter((s) => s.workspaceId === f.workspaceId && s.group === f.group) : [];
+    case "group": return f ? S.sessions.filter((s) => s.projectId === f.projectId && s.group === f.group) : [];
+    case "project": return f ? S.sessions.filter((s) => s.projectId === f.projectId) : [];
     case "workspace": return inWs(S.activeWorkspace || "");
     case "all": return S.sessions;
     default: return t.startsWith("room:") ? roomMembers(t.slice(5)) : [];
@@ -666,10 +688,35 @@ function renderSidebar() {
           h("span", { class: "ws-name" }, [w.name]),
           h("span", { class: "ws-count" }, [`${running}/${list.length}`]),
         ]),
-        ...groups.map((g) =>
-          h("div", { class: "grp" }, [
-            g ? h("div", { class: "grp-name", onclick: () => (list.filter((s) => s.group === g).forEach((s) => selected.add(s.id)), renderSidebar()), title: "click: select whole group" }, [g]) : "",
-            ...list.filter((s) => (s.group || "") === g).map((s) =>
+        ...projectsIn(w.id).flatMap((p, _pi, all) => {
+          const ps = inProject(p.id);
+          // a workspace with only its default project shows groups directly (no extra level)
+          const showHead = all.length > 1 && (!p.isDefault || ps.length);
+          if (!showHead && !ps.length) return [];
+          const groups = [...new Set(ps.map((x) => x.group || ""))];
+          const prun = ps.filter((x) => RT.get(x.id)?.running).length;
+          return [h("div", { class: "proj" }, [
+            showHead ? h("div", { class: "proj-head", title: `${p.cwd || "(no default dir)"}\nclick: select project · right-click: menu`,
+              onclick: () => (ps.forEach((x) => selected.add(x.id)), renderSidebar()), oncontextmenu: (e: MouseEvent) => projectMenu(e, p) }, [
+              h("span", { class: "proj-ic" }, ["▸"]), h("span", { class: "ws-name" }, [p.name + (p.isDefault ? "" : "")]),
+              h("span", { class: "ws-count" }, [`${prun}/${ps.length}`]),
+            ]) : "",
+            ...groups.map((g) => h("div", { class: "grp" }, [
+              g ? h("div", { class: "grp-name", onclick: () => (ps.filter((x) => x.group === g).forEach((x) => selected.add(x.id)), renderSidebar()), title: "click: select whole group" }, [g]) : "",
+              ...ps.filter((x) => (x.group || "") === g).map((s) => sessionRow(s)),
+            ])),
+          ])];
+        }),
+      ]);
+    }),
+    h("button", { class: "add-ws", onclick: addWorkspace }, ["+ workspace"]),
+  );
+  if (S.ui.sideView === "rooms") sidebar.replaceChildren(...[...sidebar.children].slice(0, 2), viewToggle(), ...roomsView());
+  else sidebar.insertBefore(viewToggle(), sidebar.children[2]);
+}
+
+function sessionRow(s: Session): HTMLElement {
+  return (
               h("div", { class: `row ${s.id === focusedId ? "focused" : ""}`, onclick: () => setFocus(s.id), oncontextmenu: (e: MouseEvent) => sessMenu(e, s) }, [
                 h("input", { type: "checkbox", checked: selected.has(s.id), onclick: (e: Event) => { e.stopPropagation(); (e.target as HTMLInputElement).checked ? selected.add(s.id) : selected.delete(s.id); } }),
                 dot(s.id),
@@ -681,16 +728,43 @@ function renderSidebar() {
                 }),
                 h("span", { class: "mem" }, [fmtMem(RT.get(s.id)?.running ? RT.get(s.id)?.live?.rssKb : undefined)]),
                 h("span", { class: "badge" }, [s.profile]),
-              ]),
-            ),
-          ]),
-        ),
-      ]);
-    }),
-    h("button", { class: "add-ws", onclick: addWorkspace }, ["+ workspace"]),
-  );
-  if (S.ui.sideView === "rooms") sidebar.replaceChildren(...[...sidebar.children].slice(0, 2), viewToggle(), ...roomsView());
-  else sidebar.insertBefore(viewToggle(), sidebar.children[2]);
+              ]));
+}
+
+function projectMenu(e: MouseEvent, p: Project) {
+  const others = S.workspaces.filter((w) => w.id !== p.workspaceId);
+  menu(e, [
+    ["+ Agent in project", () => editSession(undefined, p.workspaceId, undefined, p.id)],
+    ["+ Shell in project", () => newShell(undefined, "row", p.workspaceId, p.id)],
+    ["⟳ Restore project", () => restoreList(inProject(p.id))],
+    ["💤 Hibernate idle agents", () => inProject(p.id).filter((x) => RT.get(x.id)?.status === "idle").forEach(hibernate)],
+    ["-", () => {}],
+    ["Rename…", async () => { const v = await ask("Project name", "", p.name); if (v) (p.name = v.trim()), save(), renderSidebar(); }],
+    ["Default directory…", async () => { const v = await ask("Default directory for new agents", "", p.cwd || HOME); if (v != null) (p.cwd = v.trim()), save(), renderSidebar(); }],
+    ["Default rooms…", async () => { const v = await ask("Intended rooms for new agents (comma separated)", "", (p.rooms || []).join(", ")); if (v != null) (p.rooms = v.split(",").map((x) => x.trim()).filter(Boolean)), save(); }],
+    ...others.map((w) => [`Move project to ${w.name}`, () => {
+      p.workspaceId = w.id;
+      for (const x of inProject(p.id)) { const from = ws(x.workspaceId); if (from) from.layout = L.remove(from.layout, x.id); x.workspaceId = w.id; }
+      save(); renderAll();
+    }] as [string, () => void]),
+    ...(p.isDefault ? [] : [["Delete project (agents move to Default)", () => {
+      const d = defProject(p.workspaceId);
+      for (const x of inProject(p.id)) x.projectId = d.id;
+      S.projects = S.projects.filter((x) => x.id !== p.id);
+      save(); renderAll();
+    }] as [string, () => void]]),
+  ]);
+}
+
+async function newProject(wid: string): Promise<Project | undefined> {
+  const name = await ask("New project", "name, e.g. tyostocks / reach-ios");
+  if (!name?.trim()) return;
+  const cwd = await ask("Default directory for its agents", "", HOME);
+  const p: Project = { id: uid("pj"), name: name.trim(), workspaceId: wid, cwd: (cwd || "").trim(), order: Date.now() };
+  S.projects.push(p);
+  save();
+  renderSidebar();
+  return p;
 }
 
 function viewToggle() {
@@ -803,13 +877,14 @@ function renderStage() {
 }
 
 /** Terminator Ctrl+Shift+O / Ctrl+Shift+E: split the focused pane with a shell in the same dir. */
-function newShell(at: string | undefined, dir: "row" | "column", wid?: string) {
+function newShell(at: string | undefined, dir: "row" | "column", wid?: string, projectId?: string) {
   const base = sess(at);
   const w = wid || base?.workspaceId || S.activeWorkspace!;
+  const pj = proj(projectId) || proj(base?.projectId) || defProject(w);
   const n = S.sessions.filter((x) => x.profile === "shell").length + 1;
   const s: Session = {
-    id: uid("s"), name: `${base ? base.name : "shell"}-sh${n}`, profile: "shell", workspaceId: w, group: base?.group || "",
-    cwd: base?.cwd || HOME, args: [], autostart: true, rooms: [], order: Date.now(),
+    id: uid("s"), name: `${base ? base.name : "shell"}-sh${n}`, profile: "shell", workspaceId: w, projectId: pj.id, group: base?.group || "",
+    cwd: base?.cwd || pj.cwd || HOME, args: [], autostart: true, rooms: [], order: Date.now(),
   };
   S.sessions.push(s);
   const ww = ws(w)!;
@@ -910,11 +985,11 @@ function renderToolbar() {
   const roomOpts = [...new Set(S.sessions.flatMap((s) => actualRooms(s).map((r) => r.conv)))].sort();
   if (u.toolbarTarget.startsWith("room:") && !roomOpts.includes(u.toolbarTarget.slice(5))) roomOpts.unshift(u.toolbarTarget.slice(5));
   const sel = h("select", { title: "who the buttons type into", onchange: (e: Event) => { u.toolbarTarget = (e.target as HTMLSelectElement).value as Target; save(); } }, [
-    ...(["focused", "selected", "group", "workspace", "all"] as Target[]).map((t) => h("option", { value: t, selected: u.toolbarTarget === t }, [`→ ${t}`])),
+    ...(["focused", "selected", "group", "project", "workspace", "all"] as Target[]).map((t) => h("option", { value: t, selected: u.toolbarTarget === t }, [`→ ${t}`])),
     ...(roomOpts.length ? [h("optgroup", { label: "Parley room members" }, roomOpts.map((c) => h("option", { value: `room:${c}`, selected: u.toolbarTarget === `room:${c}` }, [`→ #${c}`])))] : []),
   ]);
   const bc = h("select", { class: `bcast ${u.broadcast !== "off" ? "on" : ""}`, title: "broadcast keystrokes (Alt+A all · Alt+G group · Alt+O off)", onchange: (e: Event) => setBroadcast((e.target as HTMLSelectElement).value as Broadcast) },
-    (["off", "group", "workspace", "all"] as Broadcast[]).map((b) => h("option", { value: b, selected: u.broadcast === b }, [b === "off" ? "📡 off" : `📡 ${b}`])));
+    (["off", "group", "project", "workspace", "all"] as Broadcast[]).map((b) => h("option", { value: b, selected: u.broadcast === b }, [b === "off" ? "📡 off" : `📡 ${b}`])));
   toolbar.replaceChildren(
     grip,
     h("button", { class: "collapse", onclick: () => { u.toolbarCollapsed = !u.toolbarCollapsed; save(); renderToolbar(); } }, [u.toolbarCollapsed ? "▸" : "▾"]),
@@ -988,6 +1063,7 @@ function sessMenu(e: MouseEvent, s: Session) {
     ["Split ⇢ shell (Ctrl+Shift+E)", () => newShell(s.id, "row")],
     ["Split ⇢ new agent…", () => editSession(undefined, s.workspaceId, { at: s.id, dir: "row" })],
     ["-", () => {}],
+    ...projectsIn(s.workspaceId).filter((p) => p.id !== s.projectId).map((p) => [`Move to project ${p.name}`, () => { s.projectId = p.id; save(); renderSidebar(); }] as [string, () => void]),
     ...S.workspaces.filter((w) => w.id !== s.workspaceId).map((w) => [`Move to tab ${w.name}`, () => { moveTo(s, w.id); save(); renderAll(); }] as [string, () => void]),
     ["Copy session id", () => navigator.clipboard.writeText(s.sessionId || "")],
     ["-", () => {}],
@@ -999,6 +1075,7 @@ const paneMenu = sessMenu;
 function wsMenu(e: MouseEvent, w: Workspace) {
   menu(e, [
     ["Restore this workspace", () => restoreAll(w.id)],
+    ["+ New project…", () => newProject(w.id)],
     ["Rename…", () => renameWorkspace(w)],
     ["Re-tile as grid", () => { w.layout = L.gridOf(inWs(w.id).map((x) => x.id)); save(); renderStage(); }],
     ["Close all shells", () => inWs(w.id).filter((x) => x.profile === "shell").forEach(closePane)],
@@ -1006,6 +1083,7 @@ function wsMenu(e: MouseEvent, w: Workspace) {
     ["Delete (must be empty)", () => {
       if (inWs(w.id).length) return toast("move or remove its sessions first");
       S.workspaces = S.workspaces.filter((x) => x.id !== w.id);
+      S.projects = S.projects.filter((p) => p.workspaceId !== w.id);
       if (S.activeWorkspace === w.id) S.activeWorkspace = S.workspaces[0]?.id;
       save();
       renderAll();
@@ -1023,23 +1101,27 @@ async function addWorkspace() {
   if (!v) return;
   const w = { id: uid("ws"), name: v, cols: 0 };
   S.workspaces.push(w);
+  defProject(w.id);
   S.activeWorkspace = w.id;
   save();
   renderAll();
 }
 
-function editSession(s?: Session, wsId?: string, place?: { at: string; dir: "row" | "column" }) {
+function editSession(s?: Session, wsId?: string, place?: { at: string; dir: "row" | "column" }, projectId?: string) {
   const isNew = !s;
+  const wid0 = wsId || S.activeWorkspace || S.workspaces[0].id;
+  const pj0 = proj(projectId) || proj(sess(focusedId)?.workspaceId === wid0 ? sess(focusedId)?.projectId : undefined) || defProject(wid0);
   const cur: Session = s ?? {
-    id: uid("s"), name: "", profile: "claude", workspaceId: wsId || S.activeWorkspace || S.workspaces[0].id,
-    group: "", cwd: HOME, args: [], autostart: true, rooms: [], order: Date.now(),
+    id: uid("s"), name: "", profile: pj0.profile || "claude", workspaceId: wid0, projectId: pj0.id,
+    group: "", cwd: pj0.cwd || HOME, args: [...(pj0.args || [])], autostart: true, rooms: [...(pj0.rooms || [])], order: Date.now(),
   };
   const f = {
     name: h("input", { value: cur.name, placeholder: "e.g. trader-asx" }) as HTMLInputElement,
     agent: h("input", { value: cur.agent || "", placeholder: "Parley handle (defaults to name), e.g. work3-agent-asx#1" }) as HTMLInputElement,
     profile: h("select", {}, [...S.profiles.map((p) => h("option", { value: p.id, selected: p.id === cur.profile }, [p.label])), h("option", { value: "shell", selected: cur.profile === "shell" }, ["Plain shell"])]) as HTMLSelectElement,
     ws: h("select", {}, S.workspaces.map((w) => h("option", { value: w.id, selected: w.id === cur.workspaceId }, [w.name]))) as HTMLSelectElement,
-    group: h("input", { value: cur.group, placeholder: "optional group within the workspace" }) as HTMLInputElement,
+    project: h("select") as HTMLSelectElement,
+    group: h("input", { value: cur.group, placeholder: "optional group within the project" }) as HTMLInputElement,
     cwd: h("input", { value: cur.cwd }) as HTMLInputElement,
     args: h("input", { value: cur.args.join(" "), placeholder: "extra args, e.g. --dangerously-skip-permissions" }) as HTMLInputElement,
     sid: h("input", { value: cur.sessionId || "", placeholder: "agent session id (auto)" }) as HTMLInputElement,
@@ -1047,9 +1129,25 @@ function editSession(s?: Session, wsId?: string, place?: { at: string; dir: "row
     job: h("textarea", { rows: 4, placeholder: "Role brief, sent only when this agent has to start a NEW conversation. e.g. You are the ASX trader…" }, [cur.job || ""]) as HTMLTextAreaElement,
     auto: h("input", { type: "checkbox", checked: cur.autostart }) as HTMLInputElement,
   };
+  const fillProjects = (sel?: string) => f.project.replaceChildren(
+    ...projectsIn(f.ws.value).map((p) => h("option", { value: p.id, selected: p.id === (sel ?? cur.projectId) }, [p.isDefault ? `${p.name} (default)` : p.name])),
+    h("option", { value: "__new" }, ["＋ New project…"]));
+  fillProjects();
+  f.ws.addEventListener("change", () => fillProjects(defProject(f.ws.value).id));
+  f.project.addEventListener("change", async () => {
+    if (f.project.value === "__new") {
+      const p = await newProject(f.ws.value);
+      fillProjects(p?.id ?? defProject(f.ws.value).id);
+    }
+    const p = proj(f.project.value);
+    if (isNew && p) {
+      if (p.cwd) f.cwd.value = p.cwd;
+      if (p.rooms?.length && !f.rooms.value.trim()) f.rooms.value = p.rooms.join(", ");
+    }
+  });
   const row = (l: string, el: HTMLElement) => h("label", { class: "fr" }, [h("span", {}, [l]), el]);
   modal(isNew ? "New agent" : `Edit ${cur.name}`, [
-    row("Name", f.name), row("Parley handle", f.agent), row("Agent", f.profile), row("Workspace", f.ws), row("Group", f.group),
+    row("Name", f.name), row("Parley handle", f.agent), row("Agent", f.profile), row("Workspace", f.ws), row("Project", f.project), row("Group", f.group),
     row("Directory", f.cwd), row("Args", f.args), row("Session id", f.sid), row("Rooms", f.rooms), row("Job", f.job), row("Restore on launch", f.auto),
   ], async () => {
     const name = f.name.value.trim();
@@ -1057,7 +1155,8 @@ function editSession(s?: Session, wsId?: string, place?: { at: string; dir: "row
     const renamed = !isNew && name !== cur.name;
     if (!isNew && f.ws.value !== cur.workspaceId) { const from = ws(cur.workspaceId); if (from) from.layout = L.remove(from.layout, cur.id); }
     Object.assign(cur, {
-      name, agent: f.agent.value.trim() || undefined, profile: f.profile.value, workspaceId: f.ws.value, group: f.group.value.trim(),
+      name, agent: f.agent.value.trim() || undefined, profile: f.profile.value, workspaceId: f.ws.value,
+      projectId: proj(f.project.value)?.workspaceId === f.ws.value ? f.project.value : defProject(f.ws.value).id, group: f.group.value.trim(),
       cwd: f.cwd.value.trim() || HOME, args: f.args.value.trim() ? f.args.value.trim().split(/\s+/) : [],
       sessionId: f.sid.value.trim() || undefined, rooms: f.rooms.value.split(",").map((x) => x.trim()).filter(Boolean),
       job: f.job.value.trim() || undefined, autostart: f.auto.checked,
@@ -1122,7 +1221,7 @@ async function importDialog() {
     let n = 0;
     const wsByName = (name: string) => {
       let w = S.workspaces.find((x) => x.name.toLowerCase() === name.toLowerCase());
-      if (!w) (w = { id: uid("ws"), name, cols: 0 }), S.workspaces.push(w);
+      if (!w) (w = { id: uid("ws"), name, cols: 0 }), S.workspaces.push(w), defProject(w.id);
       return w;
     };
     for (const r of rows) {
@@ -1131,14 +1230,14 @@ async function importDialog() {
       const name = r.name.value.trim();
       S.sessions.push({
         id: uid("s"), name, agent: r.f.agent || name, profile: S.profiles.some((p) => p.id === r.f.kind) ? r.f.kind : "shell",
-        workspaceId: w.id, group: "", cwd: r.f.cwd, args: r.f.args, sessionId: r.f.sessionId, launchedBefore: true,
+        workspaceId: w.id, projectId: projectByCwd(w.id, r.f.cwd).id, group: "", cwd: r.f.cwd, args: r.f.args, sessionId: r.f.sessionId, launchedBefore: true,
         autostart: true, rooms: [], order: n++, tmuxName: r.f.tmuxSession,
       });
     }
     for (const r of trows) {
       if (!r.on.checked) continue;
       const w = wsByName("tmux");
-      S.sessions.push({ id: uid("s"), name: r.t.name, profile: "attach", workspaceId: w.id, group: "", cwd: r.t.cwd, args: [], tmuxName: r.t.name, autostart: true, rooms: [], order: n++ });
+      S.sessions.push({ id: uid("s"), name: r.t.name, profile: "attach", workspaceId: w.id, projectId: defProject(w.id).id, group: "", cwd: r.t.cwd, args: [], tmuxName: r.t.name, autostart: true, rooms: [], order: n++ });
     }
     save();
     renderAll();
@@ -1170,10 +1269,10 @@ function planTerminator(l: TLayout, running: Imported[]): TPlan {
       if (r) {
         matched++;
         const name = r.agent || r.title || it.p.title || `${r.kind}-${r.pid}`;
-        out.push({ id, name, agent: r.agent || name, profile: S.profiles.some((p) => p.id === r.kind) ? r.kind : "shell", workspaceId: "", group: "",
+        out.push({ id, name, agent: r.agent || name, profile: S.profiles.some((p) => p.id === r.kind) ? r.kind : "shell", workspaceId: "", projectId: "", group: groupFromHandle(r.agent) === "imported" ? "" : groupFromHandle(r.agent),
           cwd: r.cwd, args: r.args, sessionId: r.sessionId, launchedBefore: true, autostart: true, rooms: [], order: n++ });
       } else {
-        out.push({ id, name: it.p.title || `shell-${++n}`, profile: "shell", workspaceId: "", group: "", cwd: it.p.directory || HOME,
+        out.push({ id, name: it.p.title || `shell-${++n}`, profile: "shell", workspaceId: "", projectId: "", group: "", cwd: it.p.directory || HOME,
           args: [], startup: it.p.command || undefined, autostart: true, rooms: [], order: n++ });
       }
       return L.leaf(id);
@@ -1213,7 +1312,9 @@ function applyTerminator(plan: TPlan) {
   for (const t of plan.tabs) {
     const w: Workspace = { id: uid("ws"), name: t.name, cols: 0, layout: t.tree };
     S.workspaces.push(w);
-    for (const s of t.sessions) (s.workspaceId = w.id), S.sessions.push(s);
+    defProject(w.id);
+    // projects by directory (e.g. all traders in tyostocks/ → project "tyostocks")
+    for (const s of t.sessions) (s.workspaceId = w.id), (s.projectId = projectByCwd(w.id, s.cwd).id), S.sessions.push(s);
   }
   save();
   renderAll();

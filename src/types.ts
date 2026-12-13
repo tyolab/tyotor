@@ -20,7 +20,25 @@ export interface Workspace {
   layout?: LNode;
 }
 
-export type Broadcast = "off" | "group" | "workspace" | "all";
+export type Broadcast = "off" | "group" | "project" | "workspace" | "all";
+
+/**
+ * Hierarchy: Workspace (tab, owns the split layout) → Project → Group → Session.
+ * Every workspace has exactly one default project ("Default"), which can't be deleted.
+ */
+export interface Project {
+  id: string;
+  name: string;
+  workspaceId: string;
+  isDefault?: boolean;
+  /** default directory for new agents in this project */
+  cwd: string;
+  /** defaults for new agents created in this project */
+  profile?: string;
+  args?: string[];
+  rooms?: string[];
+  order: number;
+}
 
 export interface Session {
   id: string;
@@ -31,6 +49,9 @@ export interface Session {
   /** profile id, or "shell" / "attach" */
   profile: string;
   workspaceId: string;
+  /** project within the workspace (always set; default project if none chosen) */
+  projectId: string;
+  /** group within the project */
   group: string;
   cwd: string;
   args: string[];
@@ -62,7 +83,7 @@ export interface Watch {
   prompt?: string;
 }
 
-export type Target = "focused" | "selected" | "group" | "workspace" | "all" | `room:${string}`;
+export type Target = "focused" | "selected" | "group" | "project" | "workspace" | "all" | `room:${string}`;
 
 export interface ToolButton {
   label: string;
@@ -103,6 +124,7 @@ export interface Settings {
 export interface AppState {
   version: 1;
   workspaces: Workspace[];
+  projects: Project[];
   sessions: Session[];
   profiles: Profile[];
   toolbar: ToolButton[];
