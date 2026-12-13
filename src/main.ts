@@ -901,6 +901,38 @@ function dot(id: string) {
   return h("span", { class: `dot ${st} ${rt?.attention ? "attention" : ""}`, title: st + (rt?.mode ? ` (${rt.mode})` : "") });
 }
 
+// ---- sidebar folding + scope (per window, UI-only → localStorage keyed by window label)
+const uiKey = (k: string) => `tyotor.${LABEL}.${k}`;
+const foldSet = new Set<string>(JSON.parse(localStorage.getItem(uiKey("folds")) || "[]"));
+const folded = (k: string) => foldSet.has(k);
+function caret(k: string) {
+  return h("span", {
+    class: "caret", title: folded(k) ? "expand" : "collapse",
+    onclick: (e: MouseEvent) => {
+      e.stopPropagation();
+      folded(k) ? foldSet.delete(k) : foldSet.add(k);
+      localStorage.setItem(uiKey("folds"), JSON.stringify([...foldSet]));
+      renderSidebar();
+    },
+  }, [folded(k) ? "▸" : "▾"]);
+}
+/** pop-outs default to showing only their own project/workspace; main shows everything */
+function sideScope(): "window" | "all" {
+  return (localStorage.getItem(uiKey("scope")) as "window" | "all") || (VIEW.kind === "main" ? "all" : "window");
+}
+function setSideScope(v: "window" | "all") {
+  localStorage.setItem(uiKey("scope"), v);
+  renderSidebar();
+}
+/** is this project shown in this window? */
+function projectHere(p: Project): boolean {
+  const wins = S.windows || [];
+  if (VIEW.kind === "project") return p.id === VIEW.target;
+  const poppedP = wins.some((x) => x.kind === "project" && x.target === p.id);
+  if (VIEW.kind === "workspace") return p.workspaceId === VIEW.target && !poppedP;
+  return !poppedP && !wins.some((x) => x.kind === "workspace" && x.target === p.workspaceId);
+}
+
 function renderSidebar() {
   renderTabs();
   sidebar.replaceChildren(
@@ -912,34 +944,42 @@ function renderSidebar() {
       h("button", { onclick: settingsDialog, title: "Settings" }, ["⚙"]),
     ]),
     ...S.workspaces.map((w, wi) => {
-      const list = inWs(w.id);
-      const groups = [...new Set(list.map((s) => s.group || ""))];
+      // "This window" scope: only what this window shows
+      const projs = projectsIn(w.id).filter((p) => sideScope() === "all" || projectHere(p));
+      if (sideScope() === "window" && !projs.length) return "";
+      const list = inWs(w.id).filter((x) => projs.some((p) => p.id === x.projectId));
       const running = list.filter((s) => RT.get(s.id)?.running).length;
+      const wFold = folded(`w:${w.id}`);
       return h("div", { class: `ws ${w.id === S.activeWorkspace ? "active" : ""}` }, [
         h("div", { class: "ws-head", onclick: () => activate(w.id), ondblclick: () => renameWorkspace(w), oncontextmenu: (e: MouseEvent) => wsMenu(e, w) }, [
+          caret(`w:${w.id}`),
           h("span", { class: "ws-key" }, [wi < 9 ? `${wi + 1}` : ""]),
           h("span", { class: "ws-name" }, [w.name]),
           h("span", { class: "ws-count" }, [`${running}/${list.length}`]),
         ]),
-        ...projectsIn(w.id).flatMap((p, _pi, all) => {
+        ...(wFold ? [] : projs.flatMap((p, _pi, all) => {
           const ps = inProject(p.id);
           // a workspace with only its default project shows groups directly (no extra level)
           const showHead = all.length > 1 && (!p.isDefault || ps.length);
           if (!showHead && !ps.length) return [];
           const groups = [...new Set(ps.map((x) => x.group || ""))];
           const prun = ps.filter((x) => RT.get(x.id)?.running).length;
+          const pFold = showHead && folded(`p:${p.id}`);
           return [h("div", { class: "proj" }, [
             showHead ? h("div", { class: "proj-head", title: `${p.cwd || "(no default dir)"}\nclick: select project · right-click: menu`,
               onclick: () => (ps.forEach((x) => selected.add(x.id)), renderSidebar()), oncontextmenu: (e: MouseEvent) => projectMenu(e, p) }, [
-              h("span", { class: "proj-ic" }, ["▸"]), h("span", { class: "ws-name" }, [p.name + (p.isDefault ? "" : "")]),
+              caret(`p:${p.id}`), h("span", { class: "ws-name" }, [p.name]),
               h("span", { class: "ws-count" }, [`${prun}/${ps.length}`]),
             ]) : "",
-            ...groups.map((g) => h("div", { class: "grp" }, [
-              g ? h("div", { class: "grp-name", onclick: () => (ps.filter((x) => x.group === g).forEach((x) => selected.add(x.id)), renderSidebar()), title: "click: select whole group" }, [g]) : "",
-              ...ps.filter((x) => (x.group || "") === g).map((s) => sessionRow(s)),
-            ])),
+            ...(pFold ? [] : groups.map((g) => {
+              const gk = `g:${p.id}:${g}`;
+              return h("div", { class: "grp" }, [
+                g ? h("div", { class: "grp-name", onclick: () => (ps.filter((x) => x.group === g).forEach((x) => selected.add(x.id)), renderSidebar()), title: "click: select whole group" }, [caret(gk), g]) : "",
+                ...(g && folded(gk) ? [] : ps.filter((x) => (x.group || "") === g).map((s) => sessionRow(s))),
+              ]);
+            })),
           ])];
-        }),
+        })),
       ]);
     }),
     h("button", { class: "add-ws", onclick: addWorkspace }, ["+ workspace"]),
@@ -999,7 +1039,12 @@ async function newProject(wid: string): Promise<Project | undefined> {
 
 function viewToggle() {
   const b = (v: "tabs" | "rooms", l: string) => h("button", { class: S.ui.sideView === v ? "on" : "", onclick: () => { S.ui.sideView = v; save(); renderSidebar(); if (v === "rooms") refreshRooms(); } }, [l]);
-  return h("div", { class: "viewtoggle" }, [b("tabs", "Tabs"), b("rooms", "Rooms")]);
+  const sc = sideScope();
+  return h("div", { class: "viewtoggle" }, [
+    b("tabs", "Tabs"), b("rooms", "Rooms"),
+    h("button", { class: `scope ${sc === "window" ? "on" : ""}`, title: sc === "window" ? "showing this window only — click to show everything" : "showing everything — click to show this window only",
+      onclick: () => setSideScope(sc === "window" ? "all" : "window") }, [sc === "window" ? "◉ This window" : "◎ All"]),
+  ]);
 }
 
 /** Room-centric view: room → deck agents in it (and intended-but-missing ones). */

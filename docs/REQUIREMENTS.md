@@ -47,6 +47,9 @@ A Terminator-class terminal built for fleets of named agents: **a better Termina
 - R1b.5 Imports place agents in projects by working directory (e.g. all traders in `tyostocks/` → project
   "tyostocks"), and the group comes from the Parley handle.
 - R1b.6 The sidebar hides the project level when a workspace only has its Default project.
+- R1b.7 Workspaces, projects and groups fold (▾/▸) in the sidebar. The sidebar scope is **This window** (default
+  for pop-outs, e.g. a tyoman window shows only tyoman) or **All** (default for the main window). Folds and
+  scope are remembered per window.
 
 ### G1d. Tab view (must)
 - R1d.1 Per window, toggle between **split view** (the split tree) and **tab view** (one session per tab

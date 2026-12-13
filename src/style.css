@@ -146,7 +146,7 @@ table.imp input:not([type=checkbox]) { width: 100%; padding: 3px 5px; }
 .proj { margin-left: 4px; }
 .proj-head { display: flex; gap: 6px; align-items: center; padding: 2px 6px 2px 12px; cursor: pointer; font-size: 12px; font-weight: 600; color: #b9c3d6; }
 .proj-head:hover { color: var(--fg); }
-.proj-ic { color: var(--dim); font-size: 10px; }
+
 .proj .grp-name { padding-left: 30px; }
 #sidebar .proj .row { padding-left: 18px; }
 
@@ -180,3 +180,8 @@ body.tabview #stabs { display: flex; align-items: stretch; }
 .stab.attention .stab-n::after { content: " ●"; color: var(--accent); font-size: 9px; }
 .stab-n { overflow: hidden; text-overflow: ellipsis; }
 #stabs .tab-add { border: none; background: none; color: var(--dim); }
+
+.caret { color: var(--dim); font-size: 10px; width: 12px; display: inline-block; text-align: center; cursor: pointer; flex: none; }
+.caret:hover { color: var(--fg); }
+.grp-name .caret { margin-right: 2px; }
+.viewtoggle .scope { flex: 1.3; font-size: 11px; }
