@@ -191,6 +191,11 @@ A Terminator-class terminal built for fleets of named agents: **a better Termina
   ones the session received from, weighted by @-mentions; otherwise a new badge on the project's
   identity so it inherits its rooms), fill intended rooms from Parley. Dry run by default; `--apply`
   creates the project (own workspace) and adds them. Idempotent.
+- R9.5 **`tyotor scan --all`**: every resumable Claude conversation on the machine (Codex with `--codex`):
+  automated runs (`sdk-cli`), sub-agents, temp folders and <3-prompt sessions skipped; each goes to the
+  existing project whose folder contains it, else to the **Default** workspace as one project per git
+  repository; handles unique across the deck; original permission mode reproduced; `--hibernate`
+  imports them asleep (listed + resumable, not started). The Default workspace is always last.
 - R9.4 **`tyotor add`**: put one known conversation on the deck (via the running GUI, or headless).
 - R9.2 **Import a saved Terminator layout**: tabs and splits as saved, with running agents matched by
   Terminator uuid.

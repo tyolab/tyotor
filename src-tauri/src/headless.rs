@@ -31,7 +31,15 @@ pub fn load() -> Value {
 }
 
 fn save(st: &Value) {
-    if let Err(e) = crate::write_state(st.clone()) {
+    // the "Default" workspace always sits last (same rule as the GUI)
+    let mut st = st.clone();
+    if let Some(ws) = st["workspaces"].as_array_mut() {
+        if let Some(i) = ws.iter().position(|w| w["name"].as_str().map(|n| n.eq_ignore_ascii_case("default")).unwrap_or(false)) {
+            let d = ws.remove(i);
+            ws.push(d);
+        }
+    }
+    if let Err(e) = crate::write_state(st) {
         eprintln!("tyotor: failed to save state: {e}");
     }
 }
@@ -531,6 +539,10 @@ pub fn add_cli(args: &[String]) {
                 req["start"] = json!(true);
                 continue;
             }
+            "--hibernated" => {
+                req["hibernated"] = json!(true);
+                continue;
+            }
             other => {
                 eprintln!("tyotor add: unknown option {other}");
                 return;
@@ -565,6 +577,13 @@ pub fn add_cli(args: &[String]) {
         .flatten()
         .find(|p| str_(p, "name").eq_ignore_ascii_case(&pname))
         .map(|p| (str_(p, "id"), str_(p, "workspaceId")));
+    let wsn = str_(&req, "workspace");
+    if pid.is_none() && !wsn.is_empty() {
+        save(&st);
+        ensure_project_in(&pname, &str_(&req, "projectDir"), &wsn);
+        st = load();
+    }
+    let pid = pid.or_else(|| st["projects"].as_array().into_iter().flatten().find(|p| str_(p, "name").eq_ignore_ascii_case(&pname)).map(|p| (str_(p, "id"), str_(p, "workspaceId"))));
     let (pid, wid) = pid.unwrap_or_else(|| {
         let wid = format!("ws-{}", &uuid::Uuid::new_v4().to_string()[..8]);
         let pid = format!("pj-{}", &uuid::Uuid::new_v4().to_string()[..8]);
@@ -588,6 +607,7 @@ pub fn add_cli(args: &[String]) {
         "workspaceId": wid, "projectId": pid, "group": str_(&req, "group"), "cwd": str_(&req, "cwd"),
         "args": str_(&req, "args").split_whitespace().collect::<Vec<_>>(), "sessionId": str_(&req, "sid"),
         "launchedBefore": !str_(&req, "sid").is_empty(), "autostart": true, "rooms": rooms, "order": 0,
+        "hibernated": req["hibernated"] == json!(true),
     });
     if !st["sessions"].is_array() {
         st["sessions"] = json!([]);
@@ -607,6 +627,26 @@ pub fn add_cli(args: &[String]) {
     println!("added '{}' to project '{}' (state written; start Tyotor or `tyotor restore`)", str_(&req, "name"), pname);
 }
 
+
+/// Headless: make sure a project exists, in workspace `ws` (or its own workspace if empty).
+pub fn ensure_project_in(name: &str, dir: &str, ws: &str) {
+    if ws.is_empty() {
+        return ensure_project(name, dir);
+    }
+    let mut st = load();
+    if st["projects"].as_array().into_iter().flatten().any(|p| str_(p, "name").eq_ignore_ascii_case(name) && p["isDefault"] != json!(true)) {
+        return;
+    }
+    let wid = st["workspaces"].as_array().into_iter().flatten().find(|w| str_(w, "name").eq_ignore_ascii_case(ws)).map(|w| str_(w, "id"));
+    let wid = wid.unwrap_or_else(|| {
+        let id = format!("ws-{}", &uuid::Uuid::new_v4().to_string()[..8]);
+        st["workspaces"].as_array_mut().unwrap().push(json!({"id": id, "name": ws, "cols": 0}));
+        id
+    });
+    let pid = format!("pj-{}", &uuid::Uuid::new_v4().to_string()[..8]);
+    st["projects"].as_array_mut().unwrap().push(json!({"id": pid, "name": name, "workspaceId": wid, "cwd": dir, "profile": "claude", "order": 1}));
+    save(&st);
+}
 
 /// Headless: make sure a project (with its own workspace) exists.
 pub fn ensure_project(name: &str, dir: &str) {

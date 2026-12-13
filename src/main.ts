@@ -80,9 +80,16 @@ function save() {
   clearTimeout(saveTimer);
   saveTimer = window.setTimeout(saveNow, 400);
 }
+/** The "Default" workspace always sits last; new workspaces land before it. */
+function keepDefaultLast() {
+  const i = S.workspaces.findIndex((w) => w.name.toLowerCase() === "default");
+  if (i >= 0 && i !== S.workspaces.length - 1) S.workspaces.push(...S.workspaces.splice(i, 1));
+}
+
 /** persist + tell the other windows (they merge in place) */
 function saveNow() {
   clearTimeout(saveTimer);
+  keepDefaultLast();
   invoke("save_state", { state: S }).catch((e) => toast(`save failed: ${e}`));
   emit("state-sync", { from: LABEL, state: S });
 }
@@ -220,7 +227,7 @@ async function handleOpenWindow(r: OpenReq, firstLaunch: boolean) {
 
 // ---- `tyotor add`: an existing conversation onto the deck (main window coordinates)
 interface AddReq { project: string; workspace?: string; name: string; sid?: string; handle?: string; cwd?: string; projectDir?: string;
-  group?: string; profile?: string; rooms?: string; args?: string; job?: string; start?: boolean }
+  group?: string; profile?: string; rooms?: string; args?: string; job?: string; start?: boolean; hibernated?: boolean }
 
 async function addSessionReq(r: AddReq) {
   if (VIEW.kind !== "main") return;
@@ -242,7 +249,8 @@ async function addSessionReq(r: AddReq) {
   let s = r.sid ? S.sessions.find((x) => x.sessionId === r.sid) : S.sessions.find((x) => x.name === r.name && x.projectId === p!.id);
   if (s) Object.assign(s, fields);
   else {
-    s = { id: uid("s"), ...fields, sessionId: r.sid || undefined, launchedBefore: !!r.sid, autostart: true, order: Date.now() };
+    // imported asleep (💤): listed and resumable, but not started — saves memory
+    s = { id: uid("s"), ...fields, sessionId: r.sid || undefined, launchedBefore: !!r.sid, autostart: true, order: Date.now(), hibernated: !!r.hibernated };
     S.sessions.push(s);
   }
   saveNow();
@@ -683,6 +691,7 @@ listen<{ cmd: string; id?: string; text?: string }>("ctl", async (ev) => {
   if (cmd === "restore") return restoreAll();
   if (cmd === "open-window") return handleOpenWindow(ev.payload as unknown as OpenReq, false);
   if (cmd === "add-session") return addSessionReq(ev.payload as unknown as AddReq);
+  if (cmd === "default-last") return void (keepDefaultLast(), saveNow(), renderAll());
   if (cmd === "add-project") return addProjectReq(ev.payload as unknown as { project: string; projectDir?: string; workspace?: string });
   if (cmd === "rooms-changed") return void (clearTimeout(pokeTimer), (pokeTimer = window.setTimeout(refreshRooms, 1500)));
   if (!s) return;
@@ -2036,6 +2045,7 @@ addEventListener("resize", () => renderToolbar());
   HOME = await invoke<string>("home_dir");
   const saved = await invoke<AppState | null>("load_state").catch((e) => (toast(String(e)), null));
   S = saved ? migrate(saved) : defaultState();
+  keepDefaultLast();
   if (VIEW.kind !== "main" && !(S.windows || []).some((w) => w.label === LABEL)) return void ME.close(); // stale pop-out
   if (!ws(S.activeWorkspace)) S.activeWorkspace = S.workspaces[0].id;
   document.body.classList.toggle("no-sidebar", !S.ui.sidebar);
