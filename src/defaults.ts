@@ -62,6 +62,7 @@ export function defaultState(): AppState {
     workspaces: [{ id: "ws-1", name: "Default", cols: 0 }],
     projects: [{ id: "pj-1", name: "Default", workspaceId: "ws-1", isDefault: true, cwd: "", order: 0 }],
     sessions: [],
+    windows: [],
     profiles: DEFAULT_PROFILES,
     toolbar: DEFAULT_TOOLBAR,
     settings: {
@@ -107,6 +108,7 @@ export function migrate(s: Partial<AppState>): AppState {
     if (!p || p.workspaceId !== s.workspaceId) s.projectId = ensureDefaultProject(out, s.workspaceId).id;
   }
   out.projects = out.projects.filter((p) => out.workspaces.some((w) => w.id === p.workspaceId));
+  out.windows = (out.windows ?? []).filter((w) => (w.kind === "project" ? out.projects : out.workspaces).some((x) => x.id === w.target));
   return out;
 }
 

@@ -11,7 +11,36 @@ use tauri::{ipc::Channel, AppHandle, Emitter};
 
 use crate::discover;
 
+/// Where a pane's output goes. Windows come and go (pop-out / close), so the channel is
+/// swappable; while no window owns the pane, output is kept in a bounded buffer and
+/// flushed to the next owner (no restart, no lost screen).
+pub struct Sink {
+    chan: Option<Channel<String>>,
+    buf: String,
+}
+const SINK_CAP: usize = 256 * 1024;
+
+impl Sink {
+    fn push(&mut self, s: String) {
+        if let Some(c) = &self.chan {
+            if c.send(s.clone()).is_ok() {
+                return;
+            }
+            self.chan = None; // owner window went away
+        }
+        self.buf.push_str(&s);
+        if self.buf.len() > SINK_CAP {
+            let mut cut = self.buf.len() - SINK_CAP;
+            while !self.buf.is_char_boundary(cut) {
+                cut += 1;
+            }
+            self.buf.drain(..cut);
+        }
+    }
+}
+
 pub struct Pty {
+    sink: Arc<Mutex<Sink>>,
     master: Box<dyn MasterPty + Send>,
     writer: Box<dyn Write + Send>,
     child: Box<dyn Child + Send + Sync>,
@@ -397,7 +426,9 @@ pub fn pty_spawn(
         *g += 1;
         *g
     };
-    mgr.ptys.lock().insert(req.id.clone(), Pty { master: pty.master, writer, child, pid, tmux: tmux_name.clone(), tmux_socket: settings.tmux_socket.clone().filter(|s| !s.is_empty()), gen });
+    let sink = Arc::new(Mutex::new(Sink { chan: Some(on_data), buf: String::new() }));
+    let sink2 = sink.clone();
+    mgr.ptys.lock().insert(req.id.clone(), Pty { sink, master: pty.master, writer, child, pid, tmux: tmux_name.clone(), tmux_socket: settings.tmux_socket.clone().filter(|s| !s.is_empty()), gen });
 
     let id = req.id.clone();
     let mgr2 = mgr.inner().clone();
@@ -417,9 +448,7 @@ pub fn pty_spawn(
                     };
                     let s = String::from_utf8_lossy(&pending[..cut]).to_string();
                     pending.drain(..cut);
-                    if on_data.send(s).is_err() {
-                        break;
-                    }
+                    sink2.lock().push(s);
                 }
             }
         }
@@ -561,5 +590,35 @@ mod tests {
         assert_eq!(tmux_safe("work3-agent.asx:1"), "work3-agent_asx_1");
         assert_eq!(tmux_safe("work3-agent-ai#5"), "work3-agent-ai_5");
         assert_eq!(tmux_safe("_x"), "a_x");
+    }
+}
+
+
+/// Hand an existing pane to another window: new output channel, flush what was buffered,
+/// and nudge a redraw. Returns false if the pane isn't running (caller spawns instead).
+#[tauri::command]
+pub fn pty_rebind(mgr: tauri::State<'_, Arc<PtyManager>>, id: String, on_data: Channel<String>, cols: u16, rows: u16) -> bool {
+    let map = mgr.ptys.lock();
+    let Some(p) = map.get(&id) else { return false };
+    {
+        let mut sk = p.sink.lock();
+        let buf = std::mem::take(&mut sk.buf);
+        if !buf.is_empty() {
+            let _ = on_data.send(buf);
+        }
+        sk.chan = Some(on_data);
+    }
+    // size change => SIGWINCH => TUIs (and tmux) repaint for the new owner
+    let sz = |r: u16| PtySize { rows: r.max(2), cols: cols.max(2), pixel_width: 0, pixel_height: 0 };
+    let _ = p.master.resize(sz(rows.saturating_sub(1)));
+    let _ = p.master.resize(sz(rows));
+    true
+}
+
+/// Release a pane from its window without stopping it (it keeps buffering).
+#[tauri::command]
+pub fn pty_unbind(mgr: tauri::State<'_, Arc<PtyManager>>, id: String) {
+    if let Some(p) = mgr.ptys.lock().get(&id) {
+        p.sink.lock().chan = None;
     }
 }

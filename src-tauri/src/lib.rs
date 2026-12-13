@@ -213,6 +213,11 @@ pub fn run() {
             pty::pty_write,
             pty::pty_resize,
             pty::pty_kill,
+            pty::pty_rebind,
+            pty::pty_unbind,
+            extras::win_desktop_get,
+            extras::win_desktop_set,
+            extras::desktop_count,
             pty::tmux_rename,
             pty::tmux_list,
             parley::parley_rooms,
@@ -222,7 +227,8 @@ pub fn run() {
             extras::session_peek,
         ])
         .on_window_event(|win, ev| {
-            if let tauri::WindowEvent::Destroyed = ev {
+            // Pop-out windows come and go; only the main window ends the app.
+            if let (tauri::WindowEvent::Destroyed, "main") = (ev, win.label()) {
                 let mgr = win.state::<Arc<PtyManager>>();
                 // pty-backed agents die with us (transcripts are on disk, resume restores them);
                 // tmux-backed agents keep running — only our attached clients go away.
@@ -232,6 +238,7 @@ pub fn run() {
                         let _ = c.kill();
                     }
                 }
+                win.app_handle().exit(0);
             }
         })
         .run(tauri::generate_context!())

@@ -48,6 +48,16 @@ A Terminator-class terminal built for fleets of named agents: **a better Termina
   "tyostocks"), and the group comes from the Parley handle.
 - R1b.6 The sidebar hides the project level when a workspace only has its Default project.
 
+### G1c. Multiple windows (must)
+- R1c.1 Any workspace or project can be opened in **its own OS window** ("⧉ Open in its own window").
+  The main window shows everything that isn't popped out.
+- R1c.2 Each agent is shown by exactly one window. Popping out or closing a window **moves agents
+  without restarting them**: the PTY output is re-routed to the new window and buffered in between.
+- R1c.3 Each window's position, size and **virtual desktop** (X11, via xdotool) are remembered and
+  restored on the next launch, so e.g. tyostocks reopens on desktop 2.
+- R1c.4 The sidebar in every window shows the whole hierarchy; clicking an agent in another window
+  brings that window forward. State changes sync between windows.
+
 ### G2. Naming & identity (must)
 - R2.1 Every session has a **display name** and a **Parley handle** (defaults to the name). The handle
   is exported as `PARLEY_AGENT`, plus `TYOTOR_NAME` and `TYOTOR_SESSION`.
@@ -186,6 +196,7 @@ A Terminator-class terminal built for fleets of named agents: **a better Termina
 - 2026-12-13 Watch rooms is a per-session feature.
 - 2026-12-13 Borrow from Terminator/Kitty/Ghostty: notifications, shell integration, Terminator layout import (behaviour only; no GPL code).
 - 2026-12-13 Hierarchy: Workspace → (Default) Project → Group → Session.
+- 2026-12-13 A separate window per project/workspace, placed on its own virtual desktop.
 - 2026-12-13 Reach option 2 (Reach broker supports `tmux -L tyotor`, so every agent is its own Reach session): approved by Eric.
 
 ## 6. Open questions

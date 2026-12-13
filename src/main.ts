@@ -4,8 +4,10 @@ import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import { Channel, invoke } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
-import type { AppState, Broadcast, Imported, LiveAgent, Peek, Project, RoomsSnapshot, Session, Target, TLayout, TmuxSession, ToolButton, Workspace } from "./types";
+import { emit, listen } from "@tauri-apps/api/event";
+import { getCurrentWindow, LogicalPosition, LogicalSize } from "@tauri-apps/api/window";
+import { WebviewWindow } from "@tauri-apps/api/webviewWindow";
+import type { AppState, Broadcast, Imported, LiveAgent, Peek, Project, WinView, RoomsSnapshot, Session, Target, TLayout, TmuxSession, ToolButton, Workspace } from "./types";
 import * as L from "./layout";
 import { baseName, defaultState, ensureDefaultProject, groupFromHandle, migrate } from "./defaults";
 import { h, modal, ask, toast } from "./ui";
@@ -46,11 +48,138 @@ const selected = new Set<string>();
 let focusedId: string | undefined;
 let zoomedId: string | undefined;
 
+// ---------------------------------------------------------------- windows
+// One process, several OS windows: "main" plus pop-outs that each show one workspace or one
+// project. Every session is shown (and its pty owned) by exactly one window.
+
+const ME = getCurrentWindow();
+const LABEL = ME.label;
+const VIEW: { kind: "main" | "workspace" | "project"; target?: string } = (() => {
+  const v = new URLSearchParams(location.search).get("view");
+  const [kind, target] = (v || "").split(":");
+  return kind === "workspace" || kind === "project" ? { kind, target } : { kind: "main" };
+})();
+
+function ownerOf(s: Session): string {
+  const wins = S.windows || [];
+  return (
+    wins.find((w) => w.kind === "project" && w.target === s.projectId)?.label ||
+    wins.find((w) => w.kind === "workspace" && w.target === s.workspaceId)?.label ||
+    "main"
+  );
+}
+const mine = (s: Session) => ownerOf(s) === LABEL;
+
+/** whose split tree holds this session: its project's (if popped out) or its workspace's */
+function host(s: Session): { layout?: L.LNode } | undefined {
+  return (S.windows || []).some((w) => w.kind === "project" && w.target === s.projectId) ? proj(s.projectId) : ws(s.workspaceId);
+}
+
 let saveTimer: number | undefined;
 function save() {
   clearTimeout(saveTimer);
-  saveTimer = window.setTimeout(() => invoke("save_state", { state: S }).catch((e) => toast(`save failed: ${e}`)), 400);
+  saveTimer = window.setTimeout(saveNow, 400);
 }
+/** persist + tell the other windows (they merge in place) */
+function saveNow() {
+  clearTimeout(saveTimer);
+  invoke("save_state", { state: S }).catch((e) => toast(`save failed: ${e}`));
+  emit("state-sync", { from: LABEL, state: S });
+}
+
+/** Merge another window's state into ours, keeping object identity (closures hold refs). */
+function applyRemote(r: AppState) {
+  const merge = <T extends { id: string }>(cur: T[], next: T[]): T[] =>
+    next.map((n) => {
+      const o = cur.find((c) => c.id === n.id);
+      if (!o) return n;
+      for (const k of Object.keys(o)) if (!(k in n)) delete (o as any)[k];
+      return Object.assign(o, n);
+    });
+  S.workspaces = merge(S.workspaces, r.workspaces);
+  S.projects = merge(S.projects, r.projects);
+  S.sessions = merge(S.sessions, r.sessions);
+  const { toolbarX, toolbarY } = S.ui;
+  Object.assign(S, { profiles: r.profiles, toolbar: r.toolbar, settings: r.settings, windows: r.windows, ui: { ...r.ui, toolbarX, toolbarY } });
+  if (VIEW.kind === "main") S.activeWorkspace = r.activeWorkspace;
+  releaseForeign();
+  renderAll();
+  adoptMine();
+}
+
+/** Drop panes that now belong to another window — without stopping them. */
+function releaseForeign() {
+  for (const [id, rt] of RT) {
+    const s = sess(id);
+    if (s && mine(s)) continue;
+    if (rt.running) invoke("pty_unbind", { id }).catch(() => {});
+    rt.term?.dispose();
+    rt.pane.remove();
+    RT.delete(id);
+  }
+}
+
+/** Take over panes of ours that are already running in Rust (pop-out / window closed). */
+async function adoptMine() {
+  for (const s of S.sessions.filter(mine)) if (!RT.get(s.id)?.running) await start(s, { adoptOnly: true });
+}
+
+function winTitle(w: WinView) {
+  if (w.kind === "project") {
+    const p = proj(w.target);
+    return `Tyotor · ${ws(p?.workspaceId)?.name ?? ""} / ${p?.name ?? ""}`;
+  }
+  return `Tyotor · ${ws(w.target)?.name ?? ""}`;
+}
+
+async function placeOnDesktop(title: string, desktop?: number) {
+  if (desktop == null) return;
+  for (let i = 0; i < 10; i++) {
+    await new Promise((r) => setTimeout(r, 400));
+    if (await invoke<boolean>("win_desktop_set", { title, desktop })) return;
+  }
+}
+
+function openWindow(w: WinView) {
+  const title = winTitle(w);
+  const ww = new WebviewWindow(w.label, {
+    url: `index.html?view=${w.kind}:${w.target}`, title,
+    width: w.w ?? 1400, height: w.h ?? 900, ...(w.x != null && w.y != null ? { x: w.x, y: w.y } : {}),
+  });
+  ww.once("tauri://error", (e) => toast(`window: ${JSON.stringify(e.payload)}`));
+  placeOnDesktop(title, w.desktop);
+}
+
+/** Give a workspace or a project its own window (agents move without restarting). */
+async function popOut(kind: "workspace" | "project", target: string) {
+  S.windows = S.windows || [];
+  const ex = S.windows.find((w) => w.kind === kind && w.target === target);
+  if (ex) return emit("focus-window", { label: ex.label });
+  if (kind === "project" && proj(target)?.isDefault && inProject(target).length === 0) return toast("project is empty");
+  const label = `w-${kind}-${target}`.replace(/[^a-zA-Z0-9_-]/g, "_");
+  const entry: WinView = { label, kind, target };
+  if (kind === "project") {
+    const p = proj(target)!;
+    p.layout = L.reconcile(p.layout, inProject(p.id).map((x) => x.id));
+  }
+  S.windows.push(entry);
+  releaseForeign();
+  saveNow();
+  renderAll();
+  openWindow(entry);
+}
+
+listen<{ from: string; state: AppState }>("state-sync", (ev) => {
+  if (ev.payload.from !== LABEL) applyRemote(ev.payload.state);
+});
+listen<{ label: string }>("focus-window", async (ev) => {
+  if (ev.payload.label === LABEL) await ME.unminimize(), await ME.show(), await ME.setFocus();
+});
+listen<{ id: string }>("focus-session", async (ev) => {
+  const s = sess(ev.payload.id);
+  if (s && mine(s)) setFocus(s.id), await ME.unminimize(), await ME.show(), await ME.setFocus();
+});
+listen("restore-all", () => restoreAll());
 
 const ws = (id?: string) => S.workspaces.find((w) => w.id === id);
 const sess = (id?: string) => S.sessions.find((s) => s.id === id);
@@ -97,7 +226,7 @@ function ensureRuntime(s: Session): Runtime {
     const other = sess(e.dataTransfer!.getData("text/tyotor"));
     if (!other || other.id === s.id) return;
     if (other.workspaceId !== s.workspaceId) moveTo(other, s.workspaceId, s.id);
-    else L.swap(ws(s.workspaceId)?.layout, other.id, s.id);
+    else L.swap(host(s)?.layout, other.id, s.id);
     save();
     renderStage();
   });
@@ -198,26 +327,40 @@ function fitSoon(id: string) {
   }, 30));
 }
 
-async function start(s: Session, opts: { fresh?: boolean } = {}) {
+async function start(s: Session, opts: { fresh?: boolean; adoptOnly?: boolean } = {}) {
+  if (!mine(s)) return emit("focus-session", { id: s.id });
   const rt = ensureRuntime(s);
   const profile = S.profiles.find((p) => p.id === s.profile);
   const kind = s.profile === "shell" ? "shell" : s.profile === "attach" ? "attach" : "agent";
   if (kind === "agent" && !profile) return toast(`${s.name}: unknown profile "${s.profile}"`);
   // Parley anti-spoof: a handle outside the box namespace is silently downgraded to the box id.
   const bx = ROOMS.box;
-  if (kind === "agent" && bx && !(handle(s) === bx || handle(s).startsWith(`${bx}-`))) {
+  if (!opts.adoptOnly && kind === "agent" && bx && !(handle(s) === bx || handle(s).startsWith(`${bx}-`))) {
     toast(`${s.name}: Parley handle "${handle(s)}" must be "${bx}" or start with "${bx}-" — edit the agent`);
     return;
   }
-  if (s.hibernated) (s.hibernated = false), save();
+  if (s.hibernated && !opts.adoptOnly) (s.hibernated = false), save();
   const term = ensureTerm(s);
   fitSoon(s.id);
   await new Promise((r) => setTimeout(r, 40));
-  const chan = new Channel<string>();
-  chan.onmessage = (d) => {
-    term.write(d);
-    rt.lastOut = Date.now();
+  // one Channel per invoke: Tauri closes a channel when its Rust side is dropped
+  const mkChan = () => {
+    const c = new Channel<string>();
+    c.onmessage = (d) => {
+      term.write(d);
+      rt.lastOut = Date.now();
+    };
+    return c;
   };
+  // Already running in Rust (owned by another window a moment ago)? Just take it over.
+  if (!opts.fresh && (await invoke<boolean>("pty_rebind", { id: s.id, onData: mkChan(), cols: term.cols, rows: term.rows }))) {
+    rt.running = true;
+    rt.status = "busy";
+    rt.mode = rt.mode || "adopted";
+    renderAll();
+    return;
+  }
+  if (opts.adoptOnly) return disposeTerm(s);
   rt.status = "starting";
   try {
     const res = await invoke<{ pid?: number; sessionId?: string; mode: string; command: string; tmuxName?: string }>("pty_spawn", {
@@ -229,7 +372,7 @@ async function start(s: Session, opts: { fresh?: boolean } = {}) {
         env: s.watch?.on ? { PARLEY_STOP_MODE: "off" } : {},
       },
       settings: { ...S.settings, backend: s.backend || S.settings.backend },
-      onData: chan,
+      onData: mkChan(),
     });
     rt.running = true;
     rt.mode = res.mode;
@@ -309,7 +452,7 @@ async function restoreAll(onlyWs?: string) {
 }
 
 async function restoreList(all: Session[]) {
-  const list = all.filter((s) => s.autostart && !s.hibernated);
+  const list = all.filter((s) => s.autostart && !s.hibernated && mine(s));
   let n = 0;
   for (const s of list) {
     if (RT.get(s.id)?.running) continue;
@@ -411,6 +554,7 @@ listen<{ cmd: string; id?: string; text?: string }>("ctl", async (ev) => {
   if (cmd === "restore") return restoreAll();
   if (cmd === "rooms-changed") return void (clearTimeout(pokeTimer), (pokeTimer = window.setTimeout(refreshRooms, 1500)));
   if (!s) return;
+  if (!mine(s)) return; // the owning window handles it
   if (cmd === "notify") return notifyPane(s, (ev.payload as any).title || s.name, (ev.payload as any).body || "", (ev.payload as any).kind || "notify");
   if (cmd === "to-tmux") await toTmux(s);
   else if (cmd === "restart") await restart(s);
@@ -600,11 +744,12 @@ function watchDialog(s: Session) {
 function setFocus(id: string) {
   const s = sess(id);
   if (!s) return;
+  if (!mine(s)) return void emit("focus-session", { id });
   focusedId = id;
   lastFocus.set(s.workspaceId, id);
   const rt = RT.get(id);
   if (rt) rt.attention = false;
-  if (S.activeWorkspace !== s.workspaceId) {
+  if (VIEW.kind === "main" && S.activeWorkspace !== s.workspaceId) {
     S.activeWorkspace = s.workspaceId;
     zoomedId = undefined;
     save();
@@ -637,11 +782,11 @@ function setBroadcast(b: Broadcast) {
 }
 
 function moveTo(s: Session, wid: string, near?: string, projectId?: string) {
-  const from = ws(s.workspaceId);
+  const from = host(s);
   if (from) from.layout = L.remove(from.layout, s.id);
   s.workspaceId = wid;
   s.projectId = projectId && proj(projectId)?.workspaceId === wid ? projectId : defProject(wid).id;
-  const to = ws(wid);
+  const to = host(s);
   if (to) to.layout = L.split(to.layout, near, s.id, "row");
 }
 
@@ -682,7 +827,7 @@ function renderSidebar() {
     h("div", { class: "brand" }, ["Tyotor ", h("span", { id: "memtotal", class: "mem", title: "resident memory of all running agents" })]),
     h("div", { class: "actions" }, [
       h("button", { onclick: () => editSession() }, ["+ Agent"]),
-      h("button", { onclick: () => restoreAll(), title: "Start every autostart session" }, ["⟳ Restore all"]),
+      h("button", { onclick: () => (emit("restore-all"), restoreAll()), title: "Start every autostart session (all windows)" }, ["⟳ Restore all"]),
       h("button", { onclick: importDialog }, ["Import"]),
       h("button", { onclick: settingsDialog, title: "Settings" }, ["⚙"]),
     ]),
@@ -725,7 +870,7 @@ function renderSidebar() {
 
 function sessionRow(s: Session): HTMLElement {
   return (
-              h("div", { class: `row ${s.id === focusedId ? "focused" : ""}`, onclick: () => setFocus(s.id), oncontextmenu: (e: MouseEvent) => sessMenu(e, s) }, [
+              h("div", { class: `row ${s.id === focusedId ? "focused" : ""} ${mine(s) ? "" : "elsewhere"}`, title: mine(s) ? "" : "in another window — click to go there", onclick: () => setFocus(s.id), oncontextmenu: (e: MouseEvent) => sessMenu(e, s) }, [
                 h("input", { type: "checkbox", checked: selected.has(s.id), onclick: (e: Event) => { e.stopPropagation(); (e.target as HTMLInputElement).checked ? selected.add(s.id) : selected.delete(s.id); } }),
                 dot(s.id),
                 s.watch?.on ? h("span", { class: "eye-s", title: "watching rooms" }, ["👁"]) : "",
@@ -743,6 +888,7 @@ function projectMenu(e: MouseEvent, p: Project) {
   const others = S.workspaces.filter((w) => w.id !== p.workspaceId);
   menu(e, [
     ["+ Agent in project", () => editSession(undefined, p.workspaceId, undefined, p.id)],
+    ...(VIEW.kind !== "project" ? [["⧉ Open project in its own window", () => popOut("project", p.id)] as [string, () => void]] : []),
     ["+ Shell in project", () => newShell(undefined, "row", p.workspaceId, p.id)],
     ["⟳ Restore project", () => restoreList(inProject(p.id))],
     ["💤 Hibernate idle agents", () => inProject(p.id).filter((x) => RT.get(x.id)?.status === "idle").forEach(hibernate)],
@@ -813,36 +959,64 @@ const tabsEl = h("nav", { id: "tabs" });
 const areaEl = h("div", { id: "wsarea" });
 stage.append(tabsEl, areaEl);
 
+interface VTab { key: string; name: string; host: { layout?: L.LNode }; sessions: Session[]; wid: string; w?: Workspace }
+
+/** What this window shows: main = every workspace not popped out; pop-outs = their one target. */
+function viewTabs(): VTab[] {
+  if (VIEW.kind === "project") {
+    const p = proj(VIEW.target);
+    return p ? [{ key: p.id, name: `${ws(p.workspaceId)?.name ?? ""} / ${p.name}`, host: p, sessions: inProject(p.id).filter(mine), wid: p.workspaceId }] : [];
+  }
+  const wins = S.windows || [];
+  const list = VIEW.kind === "workspace" ? S.workspaces.filter((w) => w.id === VIEW.target) : S.workspaces.filter((w) => !wins.some((x) => x.kind === "workspace" && x.target === w.id));
+  return list.map((w) => ({ key: w.id, name: w.name, host: w, sessions: inWs(w.id).filter(mine), wid: w.id, w }));
+}
+function activeTab(): VTab | undefined {
+  const t = viewTabs();
+  return t.find((x) => x.key === S.activeWorkspace) || t[0];
+}
+
 function renderTabs() {
+  const tabs = viewTabs();
+  const act = activeTab();
   tabsEl.replaceChildren(
     h("button", { class: "tb-side", title: "toggle sidebar (Ctrl+Shift+B)", onclick: toggleSidebar }, ["☰"]),
-    ...S.workspaces.map((w, i) => {
-      const list = inWs(w.id);
+    ...tabs.map((vt, i) => {
+      const list = vt.sessions;
       const busy = list.filter((x) => RT.get(x.id)?.status === "busy").length;
       const att = list.some((x) => RT.get(x.id)?.attention);
       const t = h("div", {
-        class: `tab ${w.id === S.activeWorkspace ? "active" : ""} ${att ? "attention" : ""}`,
-        onclick: () => activate(w.id), ondblclick: () => renameWorkspace(w), oncontextmenu: (e: MouseEvent) => wsMenu(e, w),
+        class: `tab ${vt.key === act?.key ? "active" : ""} ${att ? "attention" : ""}`,
+        onclick: () => activate(vt.key), ondblclick: () => vt.w && renameWorkspace(vt.w),
+        oncontextmenu: (e: MouseEvent) => (vt.w ? wsMenu(e, vt.w) : projectMenu(e, proj(vt.key)!)),
         title: `Ctrl+Alt+${i + 1}`,
-      }, [w.name, h("span", { class: "tab-n" }, [busy ? `${busy}⚡/${list.length}` : `${list.length}`])]);
+      }, [vt.name, h("span", { class: "tab-n" }, [busy ? `${busy}⚡/${list.length}` : `${list.length}`])]);
       t.addEventListener("dragover", (e) => e.preventDefault());
       t.addEventListener("drop", (e) => {
         const x = sess(e.dataTransfer!.getData("text/tyotor"));
-        if (x && x.workspaceId !== w.id) (moveTo(x, w.id), save(), renderAll());
+        if (x && vt.w && x.workspaceId !== vt.w.id) (moveTo(x, vt.w.id), save(), renderAll());
       });
       return t;
     }),
-    h("button", { class: "tab-add", title: "new tab (Ctrl+Shift+T)", onclick: addWorkspace }, ["+"]),
+    VIEW.kind === "main" ? h("button", { class: "tab-add", title: "new tab (Ctrl+Shift+T)", onclick: addWorkspace }, ["+"]) : "",
+    VIEW.kind !== "main" ? h("span", { class: "tab-hint" }, ["own window · close it to hand its agents back to the main window"]) : "",
   );
 }
 
-function activate(wid: string) {
-  if (S.activeWorkspace === wid) return;
-  S.activeWorkspace = wid;
+function activate(key: string) {
+  const vt = viewTabs().find((t) => t.key === key);
+  if (!vt) {
+    // a workspace shown in another window → bring that window forward
+    const w = (S.windows || []).find((x) => x.target === key);
+    if (w) emit("focus-window", { label: w.label });
+    return;
+  }
+  if (activeTab()?.key === key) return;
+  S.activeWorkspace = key;
   zoomedId = undefined;
   save();
   renderAll();
-  const f = inWs(wid).find((x) => x.id === lastFocus.get(wid)) || inWs(wid)[0];
+  const f = vt.sessions.find((x) => x.id === lastFocus.get(vt.wid)) || vt.sessions[0];
   if (f) setFocus(f.id);
 }
 const lastFocus = new Map<string, string>();
@@ -856,28 +1030,30 @@ function toggleSidebar() {
 
 function renderStage() {
   renderTabs();
-  for (const w of S.workspaces) {
-    let el = wsEls.get(w.id);
+  const tabs = viewTabs();
+  const act = activeTab();
+  for (const vt of tabs) {
+    let el = wsEls.get(vt.key);
     if (!el) {
       el = h("div", { class: "ws-view" });
-      wsEls.set(w.id, el);
+      wsEls.set(vt.key, el);
       areaEl.appendChild(el);
     }
-    const list = inWs(w.id);
+    const list = vt.sessions;
     list.forEach(ensureRuntime);
-    w.layout = L.reconcile(w.layout, list.map((x) => x.id));
-    const active = w.id === S.activeWorkspace;
+    vt.host.layout = L.reconcile(vt.host.layout, list.map((x) => x.id));
+    const active = vt.key === act?.key;
     el.classList.toggle("active", active);
-    const tree = zoomedId && active && list.some((x) => x.id === zoomedId) ? L.leaf(zoomedId) : w.layout;
+    const tree = zoomedId && active && list.some((x) => x.id === zoomedId) ? L.leaf(zoomedId) : vt.host.layout;
     if (tree) L.render(el, tree, (sid) => RT.get(sid)?.pane, () => (save(), RT.forEach((_, id) => fitSoon(id))));
     else el.replaceChildren(h("div", { class: "empty" }, [
-      h("p", {}, [`${w.name} is empty.`]),
-      h("button", { onclick: () => editSession(undefined, w.id) }, ["+ Agent"]), " ",
-      h("button", { onclick: () => newShell(undefined, "row", w.id) }, ["+ Shell"]), " ",
-      h("button", { onclick: () => restoreAll(w.id) }, ["⟳ Restore this tab"]),
+      h("p", {}, [`${vt.name} is empty.`]),
+      h("button", { onclick: () => editSession(undefined, vt.wid, undefined, VIEW.kind === "project" ? vt.key : undefined) }, ["+ Agent"]), " ",
+      h("button", { onclick: () => newShell(undefined, "row", vt.wid, VIEW.kind === "project" ? vt.key : undefined) }, ["+ Shell"]), " ",
+      h("button", { onclick: () => restoreList(list) }, ["⟳ Restore"]),
     ]));
   }
-  for (const [id, el] of wsEls) if (!ws(id)) (el.remove(), wsEls.delete(id));
+  for (const [key, el] of wsEls) if (!tabs.some((t) => t.key === key)) (el.remove(), wsEls.delete(key));
   for (const [id, rt] of RT) if (!sess(id)) (rt.term?.dispose(), rt.pane.remove(), RT.delete(id));
   renderHeads();
   for (const id of RT.keys()) fitSoon(id);
@@ -895,7 +1071,7 @@ function newShell(at: string | undefined, dir: "row" | "column", wid?: string, p
     cwd: base?.cwd || pj.cwd || HOME, args: [], autostart: true, rooms: [], order: Date.now(),
   };
   S.sessions.push(s);
-  const ww = ws(w)!;
+  const ww = host(s)!;
   ww.layout = L.split(ww.layout, at, s.id, dir);
   save();
   renderAll();
@@ -905,7 +1081,7 @@ function newShell(at: string | undefined, dir: "row" | "column", wid?: string, p
 async function closePane(s: Session) {
   if (s.profile !== "shell" && (await ask(`Close agent "${s.name}"? It is stopped and removed from the deck (its conversation stays on disk). Type yes`, "")) !== "yes") return;
   await stop(s, true);
-  const w = ws(s.workspaceId);
+  const w = host(s);
   if (w) w.layout = L.remove(w.layout, s.id);
   S.sessions = S.sessions.filter((x) => x.id !== s.id);
   const next = w && L.leaves(w.layout)[0];
@@ -920,7 +1096,7 @@ function focusDir(dx: number, dy: number) {
   if (!cur) return;
   const cx = cur.left + cur.width / 2, cy = cur.top + cur.height / 2;
   let best: [number, string] | undefined;
-  for (const s of inWs(S.activeWorkspace!)) {
+  for (const s of activeTab()?.sessions ?? []) {
     const r = RT.get(s.id)?.pane;
     if (!r || s.id === focusedId || !r.isConnected) continue;
     const b = r.getBoundingClientRect();
@@ -1084,6 +1260,7 @@ const paneMenu = sessMenu;
 function wsMenu(e: MouseEvent, w: Workspace) {
   menu(e, [
     ["Restore this workspace", () => restoreAll(w.id)],
+    ...(VIEW.kind === "main" ? [["⧉ Open in its own window", () => popOut("workspace", w.id)] as [string, () => void]] : []),
     ["+ New project…", () => newProject(w.id)],
     ["Rename…", () => renameWorkspace(w)],
     ["Re-tile as grid", () => { w.layout = L.gridOf(inWs(w.id).map((x) => x.id)); save(); renderStage(); }],
@@ -1191,11 +1368,12 @@ function editSession(s?: Session, wsId?: string, place?: { at: string; dir: "row
       job: f.job.value.trim() || undefined, autostart: f.auto.checked,
     });
     if (renamed && cur.tmuxName)
-      cur.tmuxName = await invoke<string>("tmux_rename", { old: cur.tmuxName, new: `ad-${name}`, tmuxSocket: S.settings.tmuxSocket });
+      cur.tmuxName = await invoke<string>("tmux_rename", { old: cur.tmuxName, new: S.settings.tmuxSocket ? name : `ty-${name}`, tmuxSocket: S.settings.tmuxSocket });
     if (isNew) {
       S.sessions.push(cur);
-      const w = ws(cur.workspaceId)!;
-      w.layout = L.split(w.layout, place?.at ?? (sess(focusedId)?.workspaceId === w.id ? focusedId : undefined), cur.id, place?.dir ?? "row");
+      const w = host(cur)!;
+      const f = sess(focusedId);
+      w.layout = L.split(w.layout, place?.at ?? (f && host(f) === w ? f.id : undefined), cur.id, place?.dir ?? "row");
     } else if (cur.workspaceId !== (s as Session).workspaceId) { /* handled by reconcile */ }
     save();
     ensureRuntime(cur);
@@ -1411,14 +1589,15 @@ function globalKey(e: KeyboardEvent): boolean {
   const f = sess(focusedId);
   const arrows: Record<string, [number, number]> = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
   if (e.ctrlKey && e.altKey && /^Digit[1-9]$/.test(e.code)) {
-    const w = S.workspaces[+e.code.slice(5) - 1];
-    if (w) activate(w.id);
+    const t = viewTabs()[+e.code.slice(5) - 1];
+    if (t) activate(t.key);
     return true;
   }
   if (e.ctrlKey && !e.shiftKey && (e.code === "PageDown" || e.code === "PageUp")) {
-    const i = S.workspaces.findIndex((w) => w.id === S.activeWorkspace);
-    const n = S.workspaces[(i + (e.code === "PageDown" ? 1 : -1) + S.workspaces.length) % S.workspaces.length];
-    if (n) activate(n.id);
+    const tabs = viewTabs();
+    const i = tabs.findIndex((t) => t.key === activeTab()?.key);
+    const n = tabs[(i + (e.code === "PageDown" ? 1 : -1) + tabs.length) % tabs.length];
+    if (n) activate(n.key);
     return true;
   }
   if (e.altKey && e.shiftKey && !e.ctrlKey && (e.code === "ArrowUp" || e.code === "ArrowDown")) return jumpPrompt(e.code === "ArrowUp"), true;
@@ -1429,7 +1608,7 @@ function globalKey(e: KeyboardEvent): boolean {
   if (!cs) return false;
   if (arrows[e.code] && f) {
     const [dx, dy] = arrows[e.code];
-    L.resize(ws(f.workspaceId)?.layout, f.id, dx ? "row" : "column", (dx || dy) * 0.04);
+    L.resize(host(f)?.layout, f.id, dx ? "row" : "column", (dx || dy) * 0.04);
     save();
     renderStage();
     return true;
@@ -1441,7 +1620,7 @@ function globalKey(e: KeyboardEvent): boolean {
     case "KeyT": return addWorkspace(), true;
     case "KeyX": case "KeyZ": return focusedId && toggleZoom(focusedId), true;
     case "KeyN": case "KeyP": {
-      const list = L.leaves(ws(S.activeWorkspace)?.layout);
+      const list = L.leaves(activeTab()?.host.layout);
       const i = list.indexOf(focusedId || "");
       const n = list[(i + (e.code === "KeyN" ? 1 : -1) + list.length) % list.length];
       if (n) setFocus(n);
@@ -1462,13 +1641,52 @@ addEventListener("resize", () => renderToolbar());
   HOME = await invoke<string>("home_dir");
   const saved = await invoke<AppState | null>("load_state").catch((e) => (toast(String(e)), null));
   S = saved ? migrate(saved) : defaultState();
+  if (VIEW.kind !== "main" && !(S.windows || []).some((w) => w.label === LABEL)) return void ME.close(); // stale pop-out
   if (!ws(S.activeWorkspace)) S.activeWorkspace = S.workspaces[0].id;
   document.body.classList.toggle("no-sidebar", !S.ui.sidebar);
   document.body.classList.toggle("broadcasting", S.ui.broadcast !== "off");
-  for (const s of S.sessions) if (s.autostart) ensureRuntime(s);
+  document.body.classList.toggle("popout", VIEW.kind !== "main");
+  const myEntry = () => (VIEW.kind === "main" ? (S.ui.mainGeom ??= {}) : S.windows.find((w) => w.label === LABEL));
+
+  if (VIEW.kind === "main") {
+    const g = S.ui.mainGeom;
+    if (g?.w && g?.h) await ME.setSize(new LogicalSize(g.w, g.h));
+    if (g?.x != null && g?.y != null) await ME.setPosition(new LogicalPosition(g.x, g.y));
+    placeOnDesktop(await ME.title(), g?.desktop);
+    // reopen pop-outs where they were
+    for (const w of S.windows || []) if (!(await WebviewWindow.getByLabel(w.label))) openWindow(w);
+  } else {
+    // closing a pop-out hands its agents back to the main window (they keep running)
+    ME.onCloseRequested(() => {
+      S.windows = S.windows.filter((w) => w.label !== LABEL);
+      saveNow();
+    });
+  }
+
+  // remember geometry + virtual desktop per window
+  const geom = async () => {
+    const e = myEntry();
+    if (!e) return;
+    const k = await ME.scaleFactor();
+    const p = (await ME.outerPosition()).toLogical(k), z = (await ME.outerSize()).toLogical(k);
+    Object.assign(e, { x: Math.round(p.x), y: Math.round(p.y), w: Math.round(z.width), h: Math.round(z.height) });
+    save();
+  };
+  let gt: number | undefined;
+  const geomSoon = () => (clearTimeout(gt), (gt = window.setTimeout(geom, 800)));
+  ME.onMoved(geomSoon);
+  ME.onResized(geomSoon);
+  setInterval(async () => {
+    const e = myEntry();
+    const d = await invoke<number | null>("win_desktop_get", { title: await ME.title() });
+    if (e && d != null && e.desktop !== d) (e.desktop = d), save();
+  }, 5000);
+
+  for (const s of S.sessions) if (s.autostart && mine(s)) ensureRuntime(s);
   renderAll();
   refreshRooms();
-  if (S.settings.restoreOnLaunch && S.sessions.length) await restoreAll();
-  const first = inWs(S.activeWorkspace!)[0];
+  await adoptMine();
+  if (S.settings.restoreOnLaunch) await restoreList(S.sessions);
+  const first = activeTab()?.sessions[0];
   if (first) setFocus(first.id);
 })();

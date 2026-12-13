@@ -12,7 +12,8 @@ button.primary { background: var(--accent); color: #062018; border-color: var(--
 .mono { font-family: "JetBrains Mono", monospace; font-size: 12px; }
 
 #app { display: grid; grid-template-columns: 250px 1fr; height: 100vh; }
-body.no-sidebar #app { grid-template-columns: 0 1fr; }
+/* hidden sidebar: the stage must take the whole width (a 0px first column would swallow it) */
+body.no-sidebar #app { grid-template-columns: 1fr; }
 body.no-sidebar #sidebar { display: none; }
 
 /* sidebar */
@@ -165,3 +166,7 @@ select { -webkit-appearance: none; appearance: none; background-color: var(--pan
   background-image: linear-gradient(45deg, transparent 50%, var(--dim) 50%), linear-gradient(135deg, var(--dim) 50%, transparent 50%);
   background-position: calc(100% - 12px) 50%, calc(100% - 7px) 50%; background-size: 5px 5px; background-repeat: no-repeat; }
 option, optgroup { background: var(--panel2); color: var(--fg); }
+
+#sidebar .row.elsewhere { opacity: .55; }
+#sidebar .row.elsewhere .nm::after { content: " ⧉"; color: var(--dim); }
+.tab-hint { margin-left: auto; align-self: center; color: var(--dim); font-size: 11px; padding-right: 8px; }

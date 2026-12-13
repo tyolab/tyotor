@@ -291,3 +291,38 @@ pub fn peek_cli(arg: &str) {
         println!("  last  : {l}");
     }
 }
+
+
+// ---------------------------------------------------------------- virtual desktops (X11)
+
+fn xdo(args: &[&str]) -> Option<String> {
+    let o = Command::new("xdotool").args(args).stderr(Stdio::null()).output().ok()?;
+    o.status.success().then(|| String::from_utf8_lossy(&o.stdout).trim().to_string())
+}
+
+fn xwin(title: &str) -> Option<String> {
+    // exact title match (regex-escaped)
+    let re = format!("^{}$", regex_escape(title));
+    xdo(&["search", "--name", &re])?.lines().last().map(String::from)
+}
+
+fn regex_escape(s: &str) -> String {
+    s.chars().map(|c| if "\\.^$|?*+()[]{}".contains(c) { format!("\\{c}") } else { c.to_string() }).collect()
+}
+
+/// Which virtual desktop is the window with this title on? (X11; None elsewhere)
+#[tauri::command]
+pub fn win_desktop_get(title: String) -> Option<i64> {
+    xdo(&["get_desktop_for_window", &xwin(&title)?])?.parse().ok()
+}
+
+#[tauri::command]
+pub fn win_desktop_set(title: String, desktop: i64) -> bool {
+    let Some(w) = xwin(&title) else { return false };
+    xdo(&["set_desktop_for_window", &w, &desktop.to_string()]).is_some()
+}
+
+#[tauri::command]
+pub fn desktop_count() -> i64 {
+    xdo(&["get_num_desktops"]).and_then(|s| s.parse().ok()).unwrap_or(0)
+}

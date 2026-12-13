@@ -38,6 +38,21 @@ export interface Project {
   args?: string[];
   rooms?: string[];
   order: number;
+  /** split tree used when the project has its own window */
+  layout?: LNode;
+}
+
+/** A pop-out window: one workspace, or one project, in its own OS window. */
+export interface WinView {
+  label: string;
+  kind: "workspace" | "project";
+  target: string;
+  x?: number;
+  y?: number;
+  w?: number;
+  h?: number;
+  /** X11 virtual desktop index */
+  desktop?: number;
 }
 
 export interface Session {
@@ -128,12 +143,15 @@ export interface AppState {
   version: 1;
   workspaces: Workspace[];
   projects: Project[];
+  /** pop-out windows (the main window is implicit) */
+  windows: WinView[];
   sessions: Session[];
   profiles: Profile[];
   toolbar: ToolButton[];
   settings: Settings;
   activeWorkspace?: string;
-  ui: { toolbarX: number; toolbarY: number; toolbarTarget: Target; toolbarCollapsed: boolean; broadcast: Broadcast; sidebar: boolean; sideView: "tabs" | "rooms" };
+  ui: { toolbarX: number; toolbarY: number; toolbarTarget: Target; toolbarCollapsed: boolean; broadcast: Broadcast; sidebar: boolean; sideView: "tabs" | "rooms";
+    mainGeom?: { x?: number; y?: number; w?: number; h?: number; desktop?: number } };
 }
 
 export interface LiveAgent {
