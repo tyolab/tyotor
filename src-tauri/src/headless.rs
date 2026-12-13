@@ -538,7 +538,8 @@ pub fn add_cli(args: &[String]) {
         };
         req[key] = json!(it.next().cloned().unwrap_or_default());
     }
-    for k in ["project", "name", "sid"] {
+    // --sid is optional: without it this is a NEW agent (Tyotor preassigns its session id on first start)
+    for k in ["project", "name"] {
         if req[k].as_str().unwrap_or("").is_empty() {
             eprintln!("tyotor add: --{k} is required");
             return;
@@ -586,14 +587,15 @@ pub fn add_cli(args: &[String]) {
         "name": str_(&req, "name"), "agent": req["handle"], "profile": str_(&req, "profile"),
         "workspaceId": wid, "projectId": pid, "group": str_(&req, "group"), "cwd": str_(&req, "cwd"),
         "args": str_(&req, "args").split_whitespace().collect::<Vec<_>>(), "sessionId": str_(&req, "sid"),
-        "launchedBefore": true, "autostart": true, "rooms": rooms, "order": 0,
+        "launchedBefore": !str_(&req, "sid").is_empty(), "autostart": true, "rooms": rooms, "order": 0,
     });
     if !st["sessions"].is_array() {
         st["sessions"] = json!([]);
     }
     let list = st["sessions"].as_array_mut().unwrap();
     // idempotent: the same conversation is updated, never added twice
-    match list.iter_mut().find(|s| s["sessionId"] == sess["sessionId"]) {
+    let has_sid = !str_(&sess, "sessionId").is_empty();
+    match list.iter_mut().find(|s| if has_sid { s["sessionId"] == sess["sessionId"] } else { s["name"] == sess["name"] && s["projectId"] == sess["projectId"] }) {
         Some(existing) => {
             for k in ["name", "agent", "profile", "workspaceId", "projectId", "group", "cwd", "args", "rooms"] {
                 existing[k] = sess[k].clone();

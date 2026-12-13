@@ -219,7 +219,7 @@ async function handleOpenWindow(r: OpenReq, firstLaunch: boolean) {
 }
 
 // ---- `tyotor add`: an existing conversation onto the deck (main window coordinates)
-interface AddReq { project: string; workspace?: string; name: string; sid: string; handle?: string; cwd?: string; projectDir?: string;
+interface AddReq { project: string; workspace?: string; name: string; sid?: string; handle?: string; cwd?: string; projectDir?: string;
   group?: string; profile?: string; rooms?: string; args?: string; job?: string; start?: boolean }
 
 async function addSessionReq(r: AddReq) {
@@ -238,10 +238,11 @@ async function addSessionReq(r: AddReq) {
     group: r.group || "", cwd: r.cwd || p.cwd || HOME, args: (r.args || "").split(/\s+/).filter(Boolean),
     rooms: (r.rooms || "").split(",").map((x) => x.trim()).filter(Boolean), job: r.job || undefined,
   };
-  let s = S.sessions.find((x) => x.sessionId === r.sid);
+  // with a sid: that conversation; without: a new agent, matched by name within the project
+  let s = r.sid ? S.sessions.find((x) => x.sessionId === r.sid) : S.sessions.find((x) => x.name === r.name && x.projectId === p!.id);
   if (s) Object.assign(s, fields);
   else {
-    s = { id: uid("s"), ...fields, sessionId: r.sid, launchedBefore: true, autostart: true, order: Date.now() };
+    s = { id: uid("s"), ...fields, sessionId: r.sid || undefined, launchedBefore: !!r.sid, autostart: true, order: Date.now() };
     S.sessions.push(s);
   }
   saveNow();
