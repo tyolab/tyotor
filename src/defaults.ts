@@ -48,7 +48,7 @@ export const DEFAULT_TOOLBAR: ToolButton[] = [
   { label: "Join", text: "/join {input}", ask: "Room to join", submit: true },
   { label: "Say", text: "/say {input}", ask: "room message…", submit: true },
   { label: "Catch up", text: "/catchup", submit: true },
-  { label: "Rejoin rooms", text: "", action: "rejoin-rooms", submit: true },
+  { label: "Join intended rooms", text: "", action: "join-intended", submit: true },
   { label: "Who am I", text: "Your Parley handle is {agent} and your name is {name}. Confirm in one line.", submit: true },
   { label: "Continue", text: "continue", submit: true },
   { label: "Esc", text: "", action: "interrupt", submit: false },
@@ -63,20 +63,21 @@ export function defaultState(): AppState {
     toolbar: DEFAULT_TOOLBAR,
     settings: {
       backend: "tmux",
-      tmuxSocket: "",
+      tmuxSocket: "tyotor",
       shell: "",
       keepShell: true,
       restoreOnLaunch: true,
       staggerMs: 400,
-      autoJoinRooms: false,
       joinTemplate: "/join {room}",
+      parleyGw: "",
+      parleyToken: "",
       fontSize: 13,
       scrollback: 1500,
       autoHibernateMin: 0,
       fontFamily: "'JetBrains Mono', 'DejaVu Sans Mono', monospace",
     },
     activeWorkspace: "ws-1",
-    ui: { toolbarX: -1, toolbarY: -1, toolbarTarget: "focused", toolbarCollapsed: false, broadcast: "off", sidebar: true },
+    ui: { toolbarX: -1, toolbarY: -1, toolbarTarget: "focused", toolbarCollapsed: false, broadcast: "off", sidebar: true, sideView: "tabs" },
   };
 }
 
@@ -86,6 +87,7 @@ export function migrate(s: Partial<AppState>): AppState {
   const out: AppState = { ...d, ...s, settings: { ...d.settings, ...(s.settings || {}) }, ui: { ...d.ui, ...(s.ui || {}) } } as AppState;
   const have = new Set(out.profiles.map((p) => p.id));
   for (const p of DEFAULT_PROFILES) if (!have.has(p.id)) out.profiles.push(p);
+  for (const b of out.toolbar) if ((b.action as string) === "rejoin-rooms") (b.action = "join-intended"), (b.label = "Join intended rooms");
   if (!out.workspaces.length) out.workspaces = d.workspaces;
   out.sessions = out.sessions.map((x, i) => Object.assign({ rooms: [], args: [], autostart: true, order: i }, x));
   return out;

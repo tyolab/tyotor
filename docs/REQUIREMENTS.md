@@ -1,4 +1,4 @@
-# AgentDeck — Requirements
+# Tyotor — Requirements
 
 > Working name. Status: draft for review. Owner: Eric (tyolab). Will be open-sourced (MIT).
 
@@ -36,9 +36,9 @@ A Terminator-class terminal built for fleets of named agents: **a better Termina
 
 ### G2. Naming & identity (must)
 - R2.1 Every session has a **display name** and a **Parley handle** (defaults to the name). The handle
-  is exported as `PARLEY_AGENT`, plus `AGENTDECK_NAME` and `AGENTDECK_SESSION`.
+  is exported as `PARLEY_AGENT`, plus `TYOTOR_NAME` and `TYOTOR_SESSION`.
 - R2.2 Name ↔ agent session id ↔ tmux session is a single persisted record, queryable from the CLI
-  (`agentdeck list`).
+  (`tyotor list`).
 - R2.3 Renaming updates the tmux session name and says when a restart is needed for the agent to pick
   up the new handle.
 - R2.4 Optional **job** (role brief), sent **only** when an agent has to start a *new* conversation
@@ -55,8 +55,8 @@ A Terminator-class terminal built for fleets of named agents: **a better Termina
 ### G4. tmux support (must)
 - R4.1 tmux backend (default): each agent lives in a named tmux session (`ad-<name>`). Closing or
   crashing the GUI doesn't kill agents. Reopening reattaches.
-- R4.2 Any agent can be reached from any terminal or over SSH: `agentdeck attach <name>` or plain `tmux attach`.
-- R4.3 Existing (non-AgentDeck) tmux sessions can be **adopted**/attached as panes.
+- R4.2 Any agent can be reached from any terminal or over SSH: `tyotor attach <name>` or plain `tmux attach`.
+- R4.3 Existing (non-Tyotor) tmux sessions can be **adopted**/attached as panes.
 - R4.4 Optional dedicated tmux socket (`-L`); the default is the user's own server.
 - R4.5 A plain-PTY backend is still available for people who don't want tmux.
 
@@ -106,22 +106,22 @@ A Terminator-class terminal built for fleets of named agents: **a better Termina
 ## 3. Non-goals (for now)
 - Being an agent orchestrator or planner (Parley, Conductor, Claude Squad and others cover that).
 - Cloud sync of state; multi-machine control (later maybe via Parley).
-- Replacing the agents' own UIs: AgentDeck hosts their TUIs unchanged.
+- Replacing the agents' own UIs: Tyotor hosts their TUIs unchanged.
 
 ## 4. Acceptance scenario (the one that matters)
 1. 6 tabs (ASX, US, FX, …), ~40 agents with names, handles, rooms, some split with shells.
 2. Reboot the machine.
-3. Open AgentDeck. Within ~40 × stagger seconds every agent is back in its tab and position, on its
+3. Open Tyotor. Within ~40 × stagger seconds every agent is back in its tab and position, on its
    own conversation, with the same `PARLEY_AGENT`. The sidebar shows them going busy → idle.
 4. Click "Catch up" → "all": every agent catches up on Parley.
 5. Total GUI overhead stays well under the memory of a single agent.
 
 ## 5. Open questions for review
-- Q1 Name: "AgentDeck" is a placeholder (check for clashes before publishing).
+- Q1 Name: "Tyotor" is a placeholder (check for clashes before publishing).
 - Q2 Default backend: tmux (survives GUI restarts, SSH attach) or pty (simpler)? Currently tmux.
 - Q3 Should rooms be re-joined on every resume by default? Parley membership now survives a reboot,
   so currently it's off.
 - Q4 Should broadcast typing exclude the command bar's targets, or share one "target" concept?
 - Q5 Gemini resume-by-uuid needs verifying; its `--resume` documents only `latest` / index.
-- Q6 Per-agent job/rooms: should they live in the deck, or in a project file (`.agentdeck.toml`) that can
+- Q6 Per-agent job/rooms: should they live in the deck, or in a project file (`.tyotor.toml`) that can
   be committed alongside the repo?

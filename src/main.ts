@@ -5,7 +5,7 @@ import { FitAddon } from "@xterm/addon-fit";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import type { AppState, Broadcast, Imported, LiveAgent, Session, Target, TmuxSession, ToolButton, Workspace } from "./types";
+import type { AppState, Broadcast, Imported, LiveAgent, RoomsSnapshot, Session, Target, TmuxSession, ToolButton, Workspace } from "./types";
 import * as L from "./layout";
 import { defaultState, groupFromHandle, migrate } from "./defaults";
 import { h, modal, ask, toast } from "./ui";
@@ -53,14 +53,14 @@ function ensureRuntime(s: Session): Runtime {
   if (rt) return rt;
   const body = h("div", { class: "pane-body" });
   const head = h("header", { class: "pane-head", draggable: "true" });
-  head.addEventListener("dragstart", (e) => e.dataTransfer!.setData("text/agentdeck", s.id));
+  head.addEventListener("dragstart", (e) => e.dataTransfer!.setData("text/tyotor", s.id));
   const pane = h("section", { class: "pane", "data-id": s.id }, [head, body]);
   pane.addEventListener("mousedown", () => setFocus(s.id), true);
-  pane.addEventListener("dragover", (e) => e.dataTransfer!.types.includes("text/agentdeck") && (e.preventDefault(), pane.classList.add("drop")));
+  pane.addEventListener("dragover", (e) => e.dataTransfer!.types.includes("text/tyotor") && (e.preventDefault(), pane.classList.add("drop")));
   pane.addEventListener("dragleave", () => pane.classList.remove("drop"));
   pane.addEventListener("drop", (e) => {
     pane.classList.remove("drop");
-    const other = sess(e.dataTransfer!.getData("text/agentdeck"));
+    const other = sess(e.dataTransfer!.getData("text/tyotor"));
     if (!other || other.id === s.id) return;
     if (other.workspaceId !== s.workspaceId) moveTo(other, s.workspaceId, s.id);
     else L.swap(ws(s.workspaceId)?.layout, other.id, s.id);
@@ -106,6 +106,7 @@ function ensureTerm(s: Session): Terminal {
   term.onResize(({ cols, rows }) => rt.running && invoke("pty_resize", { id: s.id, cols, rows }).catch(() => {}));
   term.attachCustomKeyEventHandler((e) => {
     if (e.type !== "keydown") return true;
+    if (e.code === "F12") return false; // our tmux server's detach key — never send it from the GUI
     if (e.ctrlKey && e.shiftKey && e.code === "KeyC") {
       navigator.clipboard.writeText(term.getSelection());
       return false;
@@ -163,7 +164,7 @@ async function start(s: Session, opts: { fresh?: boolean } = {}) {
         sessionId: s.sessionId, launchedBefore: !!s.launchedBefore, fresh: !!opts.fresh,
         startup: s.startup, tmuxName: s.tmuxName, env: {}, cols: term.cols, rows: term.rows,
       },
-      settings: S.settings,
+      settings: { ...S.settings, backend: s.backend || S.settings.backend },
       onData: chan,
     });
     rt.running = true;
@@ -178,7 +179,7 @@ async function start(s: Session, opts: { fresh?: boolean } = {}) {
     if (kind === "agent" && res.mode !== "reattach") afterStart(s, res.mode);
   } catch (e) {
     rt.status = "exited";
-    term.writeln(`\r\n\x1b[31m[agentdeck] failed to start: ${e}\x1b[0m`);
+    term.writeln(`\r\n\x1b[31m[tyotor] failed to start: ${e}\x1b[0m`);
     renderAll();
   }
 }
@@ -195,16 +196,11 @@ async function waitReady(id: string, quietMs = 1500, maxMs = 25000) {
   return true;
 }
 
+/** A brand-new conversation gets its job brief. Rooms are NOT auto-joined: the agent
+ *  (or Parley's own settings) decides; use "Join intended rooms" to nudge it. */
 async function afterStart(s: Session, mode: string) {
-  const fresh = mode === "new";
-  const rooms = S.settings.autoJoinRooms || fresh ? s.rooms : [];
-  if (!(fresh && s.job) && !rooms.length) return;
-  if (!(await waitReady(s.id))) return;
-  if (fresh && s.job) await typeInto(s, s.job, true);
-  for (const r of rooms) {
-    await waitReady(s.id, 1500, 60000);
-    await typeInto(s, S.settings.joinTemplate.replace("{room}", r), true);
-  }
+  if (mode !== "new" || !s.job) return;
+  if (await waitReady(s.id)) await typeInto(s, s.job, true);
 }
 
 /** Type text into a session and (optionally) press Enter separately, so TUIs
@@ -324,9 +320,97 @@ listen<{ id: string; code?: number }>("pty-exit", (ev) => {
   rt.status = "exited";
   rt.live = undefined;
   // keep the dead terminal visible so the last output can be read; ▶ restarts
-  rt.term?.writeln(`\r\n\x1b[33m[agentdeck] process exited (${ev.payload.code ?? "?"}) — ▶ to restart\x1b[0m`);
+  rt.term?.writeln(`\r\n\x1b[33m[tyotor] process exited (${ev.payload.code ?? "?"}) — ▶ to restart\x1b[0m`);
   renderAll();
 });
+
+// ---------------------------------------------------------------- remote control (from `tyotor console` via ctl socket)
+
+/** Restart an agent under tmux (resuming its conversation) so it can be reached remotely. */
+async function toTmux(s: Session) {
+  if ((s.backend || S.settings.backend) === "tmux" && RT.get(s.id)?.running) return;
+  if (RT.get(s.id)?.running) await stop(s, true);
+  s.backend = "tmux";
+  s.hibernated = false;
+  save();
+  await start(s);
+}
+
+listen<{ cmd: string; id?: string; text?: string }>("ctl", async (ev) => {
+  const { cmd, id, text } = ev.payload;
+  const s = sess(id);
+  if (cmd === "restore") return restoreAll();
+  if (!s) return;
+  if (cmd === "to-tmux") await toTmux(s);
+  else if (cmd === "restart") await restart(s);
+  else if (cmd === "hibernate") await hibernate(s);
+  else if (cmd === "wake") await start(s);
+  else if (cmd === "send" && text) await typeInto(s, text, true);
+  toast(`remote: ${cmd} ${s.name}`);
+});
+
+// ---------------------------------------------------------------- Parley rooms (read-only)
+
+let ROOMS: RoomsSnapshot = { ok: false, agents: {}, rooms: [] };
+let roomsBusy = false;
+
+async function refreshRooms() {
+  if (roomsBusy) return;
+  roomsBusy = true;
+  try {
+    const handles = [...new Set(S.sessions.filter((s) => s.profile !== "shell" && s.profile !== "attach").map(handle))];
+    ROOMS = await invoke<RoomsSnapshot>("parley_rooms", { handles, gw: S.settings.parleyGw, token: S.settings.parleyToken });
+  } catch (e) {
+    ROOMS = { ok: false, error: String(e), agents: {}, rooms: [] };
+  }
+  roomsBusy = false;
+  renderSidebar();
+  renderHeads();
+  renderToolbar();
+}
+setInterval(refreshRooms, 30000);
+const refreshRoomsSoon = () => setTimeout(refreshRooms, 6000);
+
+/** actual membership (Parley) for a session */
+const actualRooms = (s: Session) => ROOMS.agents[handle(s)] ?? [];
+/** deck agents that are actually in a room */
+const roomMembers = (conv: string) => S.sessions.filter((s) => actualRooms(s).some((r) => r.conv === conv));
+
+/** Stable colour per room so the same room looks the same everywhere. */
+function roomColor(conv: string) {
+  let x = 0;
+  for (const c of conv) x = (x * 31 + c.charCodeAt(0)) >>> 0;
+  return `hsl(${x % 360} 55% 62%)`;
+}
+
+/**
+ * Room chips: joined (solid, unread count) · intended but not joined (dashed, ⚠, click = /join)
+ * · joined but not intended (outlined; click = make intended).
+ */
+function roomChips(s: Session, max = 6): HTMLElement {
+  const actual = actualRooms(s);
+  const names = [...new Set([...s.rooms, ...actual.map((r) => r.conv)])];
+  const box = h("span", { class: "chips" });
+  for (const conv of names.slice(0, max)) {
+    const a = actual.find((r) => r.conv === conv);
+    const intended = s.rooms.includes(conv);
+    const state = a ? (intended ? "joined" : "extra") : "missing";
+    const tip = state === "joined" ? `${conv}: member${a!.unread ? `, ${a!.unread} unread` : ""} — click to target this room`
+      : state === "extra" ? `${conv}: member, but not in this agent's intended rooms — click to add`
+      : ROOMS.ok ? `${conv}: intended but NOT a member — click to send /join` : `${conv}: intended (Parley unreachable)`;
+    box.appendChild(h("span", {
+      class: `chip ${state}`, style: `--rc:${roomColor(conv)}`, title: tip,
+      onclick: (e: MouseEvent) => {
+        e.stopPropagation();
+        if (state === "missing" && ROOMS.ok) typeInto(s, S.settings.joinTemplate.replace("{room}", conv), true).then(refreshRoomsSoon);
+        else if (state === "extra") (s.rooms.push(conv), save(), renderHeads(), renderSidebar());
+        else (S.ui.toolbarTarget = `room:${conv}`), save(), renderToolbar();
+      },
+    }, [state === "missing" && ROOMS.ok ? `⚠${conv}` : conv, a?.unread ? h("b", {}, [String(a.unread)]) : ""]));
+  }
+  if (names.length > max) box.appendChild(h("span", { class: "chip more", title: names.slice(max).join(", ") }, [`+${names.length - max}`]));
+  return box;
+}
 
 // ---------------------------------------------------------------- focus / selection
 
@@ -384,6 +468,7 @@ function targets(t: Target): Session[] {
     case "group": return f ? S.sessions.filter((s) => s.workspaceId === f.workspaceId && s.group === f.group) : [];
     case "workspace": return inWs(S.activeWorkspace || "");
     case "all": return S.sessions;
+    default: return t.startsWith("room:") ? roomMembers(t.slice(5)) : [];
   }
 }
 
@@ -408,7 +493,7 @@ function dot(id: string) {
 function renderSidebar() {
   renderTabs();
   sidebar.replaceChildren(
-    h("div", { class: "brand" }, ["AgentDeck ", h("span", { id: "memtotal", class: "mem", title: "resident memory of all running agents" })]),
+    h("div", { class: "brand" }, ["Tyotor ", h("span", { id: "memtotal", class: "mem", title: "resident memory of all running agents" })]),
     h("div", { class: "actions" }, [
       h("button", { onclick: () => editSession() }, ["+ Agent"]),
       h("button", { onclick: () => restoreAll(), title: "Start every autostart session" }, ["⟳ Restore all"]),
@@ -433,6 +518,10 @@ function renderSidebar() {
                 h("input", { type: "checkbox", checked: selected.has(s.id), onclick: (e: Event) => { e.stopPropagation(); (e.target as HTMLInputElement).checked ? selected.add(s.id) : selected.delete(s.id); } }),
                 dot(s.id),
                 h("span", { class: "nm", title: `${handle(s)}\n${s.cwd}\n${s.profile} ${s.sessionId ?? ""}` }, [s.hibernated ? `💤 ${s.name}` : s.name]),
+                ...[...new Set([...s.rooms, ...actualRooms(s).map((r) => r.conv)])].slice(0, 4).map((c) => {
+                  const ok = actualRooms(s).some((r) => r.conv === c);
+                  return h("span", { class: `rdot ${ok ? "" : "missing"}`, style: `--rc:${roomColor(c)}`, title: `${c}${ok ? "" : " (intended, not joined)"}` });
+                }),
                 h("span", { class: "mem" }, [fmtMem(RT.get(s.id)?.running ? RT.get(s.id)?.live?.rssKb : undefined)]),
                 h("span", { class: "badge" }, [s.profile]),
               ]),
@@ -443,6 +532,41 @@ function renderSidebar() {
     }),
     h("button", { class: "add-ws", onclick: addWorkspace }, ["+ workspace"]),
   );
+  if (S.ui.sideView === "rooms") sidebar.replaceChildren(...[...sidebar.children].slice(0, 2), viewToggle(), ...roomsView());
+  else sidebar.insertBefore(viewToggle(), sidebar.children[2]);
+}
+
+function viewToggle() {
+  const b = (v: "tabs" | "rooms", l: string) => h("button", { class: S.ui.sideView === v ? "on" : "", onclick: () => { S.ui.sideView = v; save(); renderSidebar(); if (v === "rooms") refreshRooms(); } }, [l]);
+  return h("div", { class: "viewtoggle" }, [b("tabs", "Tabs"), b("rooms", "Rooms")]);
+}
+
+/** Room-centric view: room → deck agents in it (and intended-but-missing ones). */
+function roomsView(): HTMLElement[] {
+  if (!ROOMS.ok) return [h("p", { class: "hint" }, [ROOMS.error ? `Parley: ${ROOMS.error}` : "loading Parley rooms…"])];
+  const convs = new Set<string>();
+  for (const s of S.sessions) [...s.rooms, ...actualRooms(s).map((r) => r.conv)].forEach((c) => convs.add(c));
+  const info = new Map(ROOMS.rooms.map((r) => [r.conv, r]));
+  const rows = [...convs].sort().map((conv) => {
+    const inIt = roomMembers(conv);
+    const missing = S.sessions.filter((s) => s.rooms.includes(conv) && !inIt.includes(s));
+    const tot = info.get(conv)?.members ?? inIt.length;
+    return h("div", { class: "room" }, [
+      h("div", { class: "room-head", style: `--rc:${roomColor(conv)}`, title: info.get(conv)?.title || conv, onclick: () => { S.ui.toolbarTarget = `room:${conv}`; save(); renderToolbar(); } }, [
+        h("span", { class: "rdot" }), h("span", { class: "ws-name" }, [conv]),
+        h("span", { class: "ws-count", title: "deck agents in room / all members (incl. other boxes)" }, [`${inIt.length}/${tot}`]),
+      ]),
+      ...inIt.map((s) => {
+        const u = actualRooms(s).find((r) => r.conv === conv)?.unread || 0;
+        return h("div", { class: "row", onclick: () => setFocus(s.id) }, [dot(s.id), h("span", { class: "nm" }, [s.name]), u ? h("span", { class: "unread" }, [String(u)]) : "", h("span", { class: "badge" }, [ws(s.workspaceId)?.name || ""])]);
+      }),
+      ...missing.map((s) => h("div", { class: "row missing", title: "intended but not a member", onclick: () => setFocus(s.id) }, [h("span", {}, ["⚠"]), h("span", { class: "nm" }, [s.name]), h("span", { class: "badge" }, ["not joined"])])),
+    ]);
+  });
+  const orphan = S.sessions.filter((s) => s.profile !== "shell" && s.profile !== "attach" && !actualRooms(s).length && !s.rooms.length);
+  if (orphan.length) rows.push(h("div", { class: "room" }, [h("div", { class: "room-head" }, [h("span", { class: "ws-name" }, ["(no room)"])]), ...orphan.map((s) => h("div", { class: "row", onclick: () => setFocus(s.id) }, [dot(s.id), h("span", { class: "nm" }, [s.name])]))]));
+  rows.push(h("p", { class: "hint" }, [`Parley ${ROOMS.gw ?? ""} · refreshes every 30s · read-only`]));
+  return rows;
 }
 
 const wsEls = new Map<string, HTMLElement>();
@@ -464,7 +588,7 @@ function renderTabs() {
       }, [w.name, h("span", { class: "tab-n" }, [busy ? `${busy}⚡/${list.length}` : `${list.length}`])]);
       t.addEventListener("dragover", (e) => e.preventDefault());
       t.addEventListener("drop", (e) => {
-        const x = sess(e.dataTransfer!.getData("text/agentdeck"));
+        const x = sess(e.dataTransfer!.getData("text/tyotor"));
         if (x && x.workspaceId !== w.id) (moveTo(x, w.id), save(), renderAll());
       });
       return t;
@@ -580,6 +704,7 @@ function renderHeads() {
       h("span", { class: "pn", ondblclick: () => editSession(s) }, [s.name]),
       s.agent && s.agent !== s.name ? h("span", { class: "ph" }, [`@${s.agent}`]) : "",
       s.group ? h("span", { class: "pg" }, [s.group]) : "",
+      s.profile !== "shell" && s.profile !== "attach" ? roomChips(s) : "",
       h("span", { class: "pm" }, [`${s.profile}${rt.mode ? " · " + rt.mode : ""}`]),
       S.ui.broadcast !== "off" && focusedId && broadcastTargets(sess(focusedId)!).some((x) => x.id === id) ? h("span", { class: "bc", title: `broadcast: ${S.ui.broadcast}` }, ["📡"]) : "",
       h("span", { class: "sp" }),
@@ -615,8 +740,12 @@ function renderToolbar() {
     addEventListener("mousemove", mv);
     addEventListener("mouseup", up);
   });
-  const sel = h("select", { onchange: (e: Event) => { u.toolbarTarget = (e.target as HTMLSelectElement).value as Target; save(); } },
-    (["focused", "selected", "group", "workspace", "all"] as Target[]).map((t) => h("option", { value: t, selected: u.toolbarTarget === t }, [`→ ${t}`])));
+  const roomOpts = [...new Set(S.sessions.flatMap((s) => actualRooms(s).map((r) => r.conv)))].sort();
+  if (u.toolbarTarget.startsWith("room:") && !roomOpts.includes(u.toolbarTarget.slice(5))) roomOpts.unshift(u.toolbarTarget.slice(5));
+  const sel = h("select", { title: "who the buttons type into", onchange: (e: Event) => { u.toolbarTarget = (e.target as HTMLSelectElement).value as Target; save(); } }, [
+    ...(["focused", "selected", "group", "workspace", "all"] as Target[]).map((t) => h("option", { value: t, selected: u.toolbarTarget === t }, [`→ ${t}`])),
+    ...(roomOpts.length ? [h("optgroup", { label: "Parley room members" }, roomOpts.map((c) => h("option", { value: `room:${c}`, selected: u.toolbarTarget === `room:${c}` }, [`→ #${c}`])))] : []),
+  ]);
   const bc = h("select", { class: `bcast ${u.broadcast !== "off" ? "on" : ""}`, title: "broadcast keystrokes (Alt+A all · Alt+G group · Alt+O off)", onchange: (e: Event) => setBroadcast((e.target as HTMLSelectElement).value as Broadcast) },
     (["off", "group", "workspace", "all"] as Broadcast[]).map((b) => h("option", { value: b, selected: u.broadcast === b }, [b === "off" ? "📡 off" : `📡 ${b}`])));
   toolbar.replaceChildren(
@@ -642,14 +771,17 @@ async function runButton(b: ToolButton) {
   }
   for (const s of list) {
     if (b.action === "interrupt") await invoke("pty_write", { id: s.id, data: "\x1b" });
-    else if (b.action === "rejoin-rooms") {
-      for (const r of s.rooms) await typeInto(s, S.settings.joinTemplate.replace("{room}", r), true), await waitReady(s.id, 1200, 30000);
+    else if (b.action === "join-intended") {
+      const have = new Set(actualRooms(s).map((r) => r.conv));
+      for (const r of s.rooms.filter((r) => !ROOMS.ok || !have.has(r)))
+        await typeInto(s, S.settings.joinTemplate.replace("{room}", r), true), await waitReady(s.id, 1200, 30000);
     } else {
       const text = b.text.replace(/\{input\}/g, input).replace(/\{name\}/g, s.name).replace(/\{agent\}/g, handle(s)).replace(/\{group\}/g, s.group);
       await typeInto(s, text, b.submit);
     }
     await new Promise((r) => setTimeout(r, 150));
   }
+  if (/\/(join|leave)\b/.test(b.text) || b.action === "join-intended") refreshRoomsSoon();
   RT.get(focusedId || "")?.term?.focus();
 }
 
@@ -673,6 +805,7 @@ function sessMenu(e: MouseEvent, s: Session) {
     [running ? "Restart (resume)" : "Start", () => (running ? restart(s) : start(s))],
     ["Restart fresh (new conversation)", () => restart(s, true)],
     ...(running && s.profile !== "shell" ? [["💤 Hibernate (free memory)", () => hibernate(s)] as [string, () => void]] : []),
+    ...((s.backend || S.settings.backend) !== "tmux" ? [["Move under tmux (remote access)", () => toTmux(s)] as [string, () => void]] : []),
     ...(S.settings.backend === "tmux" && running ? [["Detach view (agent keeps running)", () => stop(s, false)] as [string, () => void]] : []),
     ["Stop", () => stop(s, true)],
     ["-", () => {}],
@@ -735,7 +868,7 @@ function editSession(s?: Session, wsId?: string, place?: { at: string; dir: "row
     cwd: h("input", { value: cur.cwd }) as HTMLInputElement,
     args: h("input", { value: cur.args.join(" "), placeholder: "extra args, e.g. --dangerously-skip-permissions" }) as HTMLInputElement,
     sid: h("input", { value: cur.sessionId || "", placeholder: "agent session id (auto)" }) as HTMLInputElement,
-    rooms: h("input", { value: cur.rooms.join(", "), placeholder: "Parley rooms, comma separated" }) as HTMLInputElement,
+    rooms: h("input", { value: cur.rooms.join(", "), placeholder: "rooms this agent belongs to, comma separated (shown vs. actual Parley membership)" }) as HTMLInputElement,
     job: h("textarea", { rows: 4, placeholder: "Role brief, sent only when this agent has to start a NEW conversation. e.g. You are the ASX trader…" }, [cur.job || ""]) as HTMLTextAreaElement,
     auto: h("input", { type: "checkbox", checked: cur.autostart }) as HTMLInputElement,
   };
@@ -783,7 +916,7 @@ async function importDialog() {
       ws: h("input", { value: groupFromHandle(f.agent), title: "workspace (created if new)" }) as HTMLInputElement,
     };
   });
-  const trows = tmux.filter((t) => !t.agentdeckId && !knownTmux.has(t.name)).map((t) => ({ t, on: h("input", { type: "checkbox" }) as HTMLInputElement }));
+  const trows = tmux.filter((t) => !t.tyotorId && !knownTmux.has(t.name)).map((t) => ({ t, on: h("input", { type: "checkbox" }) as HTMLInputElement }));
   modal("Import running agents", [
     h("p", { class: "hint" }, ["Agents found running on this machine (e.g. in Terminator). Each becomes a deck entry that resumes the same conversation with the same name and handle. ",
       h("b", {}, ["Close the originals before restoring"]), " so two processes don't share one conversation. Workspace defaults to the handle's group (work3-agent-", h("i", {}, ["trader"]), "#2 → trader)."]),
@@ -828,7 +961,8 @@ function settingsDialog() {
   const be = h("select", {}, ["tmux", "pty"].map((b) => h("option", { value: b, selected: st.backend === b }, [b === "tmux" ? "tmux (agents survive app restart; ssh attach)" : "direct pty"]))) as HTMLSelectElement;
   const sock = h("input", { value: st.tmuxSocket, placeholder: "tmux -L socket (empty = your default server)" }) as HTMLInputElement;
   const restore = h("input", { type: "checkbox", checked: st.restoreOnLaunch }) as HTMLInputElement;
-  const autoJoin = h("input", { type: "checkbox", checked: st.autoJoinRooms }) as HTMLInputElement;
+  const pgw = h("input", { value: st.parleyGw, placeholder: "Parley gateway (empty = ~/.config/parley/hook.env)" }) as HTMLInputElement;
+  const ptok = h("input", { value: st.parleyToken, type: "password", placeholder: "box token (empty = hook.env)" }) as HTMLInputElement;
   const stagger = h("input", { type: "number", value: String(st.staggerMs) }) as HTMLInputElement;
   const font = h("input", { type: "number", value: String(st.fontSize) }) as HTMLInputElement;
   const sb = h("input", { type: "number", value: String(st.scrollback) }) as HTMLInputElement;
@@ -837,7 +971,7 @@ function settingsDialog() {
   const row = (l: string, el: HTMLElement) => h("label", { class: "fr" }, [h("span", {}, [l]), el]);
   modal("Settings", [
     row("Backend", be), row("tmux socket", sock), row("Restore on launch", restore), row("Stagger (ms)", stagger),
-    row("Re-join rooms on resume", autoJoin), row("Font size", font),
+    row("Parley gateway", pgw), row("Parley token", ptok), row("Font size", font),
     row("Scrollback lines", sb), row("Auto-hibernate idle (min)", hib),
     h("p", { class: "hint" }, ["Agent profiles & command bar (placeholders: {sid} {name} {agent} {cwd} · {input} {room} {group})"]), json,
   ], () => {
@@ -849,7 +983,7 @@ function settingsDialog() {
       toast(`invalid JSON: ${e}`);
       return false;
     }
-    Object.assign(st, { backend: be.value, tmuxSocket: sock.value.trim(), restoreOnLaunch: restore.checked, autoJoinRooms: autoJoin.checked, staggerMs: +stagger.value || 400, fontSize: +font.value || 13,
+    Object.assign(st, { backend: be.value, tmuxSocket: sock.value.trim(), restoreOnLaunch: restore.checked, parleyGw: pgw.value.trim(), parleyToken: ptok.value.trim(), staggerMs: +stagger.value || 400, fontSize: +font.value || 13,
       scrollback: Math.max(100, +sb.value || 1500), autoHibernateMin: Math.max(0, +hib.value || 0) });
     for (const rt of RT.values()) if (rt.term) (rt.term.options.fontSize = st.fontSize), (rt.term.options.scrollback = st.scrollback);
     save();
@@ -860,7 +994,7 @@ function settingsDialog() {
 
 // ---------------------------------------------------------------- keys
 
-/** Terminator-compatible keybindings (plus a few AgentDeck ones). */
+/** Terminator-compatible keybindings (plus a few Tyotor ones). */
 function globalKey(e: KeyboardEvent): boolean {
   const cs = e.ctrlKey && e.shiftKey && !e.altKey;
   const f = sess(focusedId);
@@ -921,6 +1055,7 @@ addEventListener("resize", () => renderToolbar());
   document.body.classList.toggle("broadcasting", S.ui.broadcast !== "off");
   for (const s of S.sessions) if (s.autostart) ensureRuntime(s);
   renderAll();
+  refreshRooms();
   if (S.settings.restoreOnLaunch && S.sessions.length) await restoreAll();
   const first = inWs(S.activeWorkspace!)[0];
   if (first) setFocus(first.id);

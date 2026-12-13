@@ -1,4 +1,4 @@
-# AgentDeck — Design & Architecture
+# Tyotor — Design & Architecture
 
 Status: MVP code exists (builds, unit tests pass). GUI smoke test still to do. See §9.
 
@@ -21,7 +21,7 @@ tmux-resurrect (layout restore without agent resume).
 ## 2. Process model
 
 ```
-AgentDeck (Tauri, 1 process + 1 WebKit web process)
+Tyotor (Tauri, 1 process + 1 WebKit web process)
  ├─ Rust core
  │   ├─ PtyManager: id → {pty master, writer, child, tmux name}
  │   ├─ reader thread per pane (256 KiB stack) → Tauri Channel<String> (UTF-8-safe chunks)
@@ -35,11 +35,11 @@ backend=tmux:  pane pty → tmux attach  ⇢  tmux server → session ad-<name> 
 
 - `-lic` makes `~/.bashrc` run, so nvm-installed CLIs (`claude`, `codex`…) are on PATH.
 - `keepShell`: when the agent exits, the pane drops to a shell instead of vanishing.
-- On tmux, AgentDeck sets `status off`, `mouse on`, `history-limit 5000` and tags the session with
-  `@agentdeck_id`. If `ad-<name>` already exists on launch, we **reattach** (mode `reattach`) instead of
+- On tmux, Tyotor sets `status off`, `mouse on`, `history-limit 5000` and tags the session with
+  `@tyotor_id`. If `ad-<name>` already exists on launch, we **reattach** (mode `reattach`) instead of
   starting a second agent.
 
-## 3. Data model (`~/.config/agentdeck/state.json`)
+## 3. Data model (`~/.config/tyotor/state.json`)
 
 ```ts
 AppState {

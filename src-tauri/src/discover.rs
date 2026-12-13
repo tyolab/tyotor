@@ -337,9 +337,10 @@ fn strip_managed_args(kind: &str, args: &[String]) -> Vec<String> {
     out
 }
 
-pub fn tmux_pane_pids() -> HashMap<u32, String> {
+pub fn tmux_pane_pids(socket: &Option<String>) -> HashMap<u32, String> {
     let mut m = HashMap::new();
     if let Ok(o) = std::process::Command::new("tmux")
+        .args(crate::pty::tmux_base(socket))
         .args(["list-panes", "-a", "-F", "#{pane_pid}|#{session_name}"])
         .stderr(std::process::Stdio::null())
         .output()
@@ -358,7 +359,9 @@ pub fn tmux_pane_pids() -> HashMap<u32, String> {
 pub fn import_running() -> Vec<Imported> {
     let procs = ProcTable::snapshot();
     let claude = claude_pid_files();
-    let panes = tmux_pane_pids();
+    // agents may live on the user's server (adopted) or Tyotor's own
+    let mut panes = tmux_pane_pids(&None);
+    panes.extend(tmux_pane_pids(&Some("tyotor".into())));
     let mut found: Vec<(u32, &'static str)> = procs
         .ppid
         .keys()
@@ -425,4 +428,24 @@ mod tests {
         assert_eq!(strip_managed_args("claude", &v(&["--dangerously-skip-permissions", "--resume", "abc", "-n", "x"])), v(&["--dangerously-skip-permissions"]));
         assert_eq!(strip_managed_args("codex", &v(&["resume", "abc", "--yolo"])), v(&["--yolo"]));
     }
+}
+
+/// Live agents keyed by the `TYOTOR_SESSION` env we inject — works for both backends
+/// (direct pty and tmux), so the headless console sees GUI-owned agents too.
+pub fn by_tyotor_id() -> HashMap<String, LiveAgent> {
+    let procs = ProcTable::snapshot();
+    let claude = claude_pid_files();
+    let mut out = HashMap::new();
+    let agents: Vec<u32> = procs.ppid.keys().copied().filter(|&p| agent_kind(&proc_cmdline(p)).is_some()).collect();
+    for &pid in &agents {
+        // top-most agent process only
+        if agents.iter().any(|&q| q != pid && procs.is_descendant(pid, q)) {
+            continue;
+        }
+        let Some(id) = proc_environ(pid).remove("TYOTOR_SESSION") else { continue };
+        if let Some(l) = live_agent_under(pid, &procs, &claude) {
+            out.insert(id, l);
+        }
+    }
+    out
 }

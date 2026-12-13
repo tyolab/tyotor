@@ -1,4 +1,7 @@
+mod ctl;
 mod discover;
+mod headless;
+mod parley;
 mod pty;
 
 use pty::PtyManager;
@@ -9,10 +12,10 @@ use std::time::Duration;
 use tauri::{Emitter, Manager};
 
 pub fn state_path() -> PathBuf {
-    if let Ok(p) = std::env::var("AGENTDECK_STATE") {
+    if let Ok(p) = std::env::var("TYOTOR_STATE") {
         return PathBuf::from(p);
     }
-    dirs::config_dir().unwrap_or_default().join("agentdeck").join("state.json")
+    dirs::config_dir().unwrap_or_default().join("tyotor").join("state.json")
 }
 
 #[tauri::command]
@@ -25,9 +28,13 @@ fn load_state() -> Result<Option<serde_json::Value>, String> {
     serde_json::from_str(&txt).map(Some).map_err(|e| format!("{}: {e}", p.display()))
 }
 
-/// Atomic write + rolling backup, so a crash mid-save never loses the roster.
 #[tauri::command]
 fn save_state(state: serde_json::Value) -> Result<(), String> {
+    write_state(state)
+}
+
+/// Atomic write + rolling backup, so a crash mid-save never loses the roster.
+pub fn write_state(state: serde_json::Value) -> Result<(), String> {
     let p = state_path();
     if let Some(d) = p.parent() {
         std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
@@ -59,25 +66,34 @@ struct AgentInfo {
     live: discover::LiveAgent,
 }
 
-/// Every 2s, map each AgentDeck session to the agent process running inside it
+/// Every 2s, map each Tyotor session to the agent process running inside it
 /// (directly under our pty, or under its tmux pane) and report kind, session id
 /// (which can change, e.g. claude `/clear`) and idle/busy where known.
 fn spawn_watcher(app: tauri::AppHandle, mgr: Arc<PtyManager>) {
     std::thread::spawn(move || loop {
         std::thread::sleep(Duration::from_secs(2));
-        let roots: Vec<(String, Option<u32>, Option<String>)> =
-            mgr.ptys.lock().iter().map(|(id, p)| (id.clone(), p.pid, p.tmux.clone())).collect();
+        let roots: Vec<(String, Option<u32>, Option<String>, Option<String>)> =
+            mgr.ptys.lock().iter().map(|(id, p)| (id.clone(), p.pid, p.tmux.clone(), p.tmux_socket.clone())).collect();
         if roots.is_empty() {
             continue;
         }
         let procs = discover::ProcTable::snapshot();
         let claude = discover::claude_pid_files();
-        let panes = if roots.iter().any(|r| r.2.is_some()) { discover::tmux_pane_pids() } else { Default::default() };
+        // one `tmux list-panes -a` per distinct server in use
+        let mut panes: std::collections::HashMap<(Option<String>, String), u32> = Default::default();
+        let mut sockets: Vec<Option<String>> = roots.iter().filter(|r| r.2.is_some()).map(|r| r.3.clone()).collect();
+        sockets.sort();
+        sockets.dedup();
+        for sock in sockets {
+            for (pid, name) in discover::tmux_pane_pids(&sock) {
+                panes.insert((sock.clone(), name), pid);
+            }
+        }
         let out: Vec<AgentInfo> = roots
             .into_iter()
-            .filter_map(|(id, pid, tmux)| {
+            .filter_map(|(id, pid, tmux, sock)| {
                 let root = match tmux {
-                    Some(t) => panes.iter().find(|(_, s)| **s == t).map(|(p, _)| *p),
+                    Some(t) => panes.get(&(sock, t)).copied(),
                     None => pid,
                 }?;
                 discover::live_agent_under(root, &procs, &claude).map(|live| AgentInfo { id, live })
@@ -87,8 +103,8 @@ fn spawn_watcher(app: tauri::AppHandle, mgr: Arc<PtyManager>) {
     });
 }
 
-/// Headless helpers: `agentdeck list` prints the name <-> session map,
-/// `agentdeck import` prints running Claude sessions as JSON.
+/// Headless helpers: `tyotor list` prints the name <-> session map,
+/// `tyotor import` prints running Claude sessions as JSON.
 pub fn cli() -> bool {
     let args: Vec<String> = std::env::args().collect();
     match args.get(1).map(String::as_str) {
@@ -125,26 +141,23 @@ pub fn cli() -> bool {
             true
         }
         Some("attach") => {
-            // agentdeck attach <name>: jump into an agent's tmux session from any terminal / ssh
-            let want = args.get(2).cloned().unwrap_or_default();
-            let txt = std::fs::read_to_string(state_path()).unwrap_or_default();
-            let v: serde_json::Value = serde_json::from_str(&txt).unwrap_or_default();
-            let sock = v["settings"]["tmuxSocket"].as_str().unwrap_or("").to_string();
-            let hit = v["sessions"].as_array().into_iter().flatten().find(|s| {
-                s["name"].as_str() == Some(&want) || s["agent"].as_str() == Some(&want) || s["tmuxName"].as_str() == Some(&want)
-            });
-            match hit.and_then(|s| s["tmuxName"].as_str()) {
-                Some(t) => {
-                    let mut c = std::process::Command::new("tmux");
-                    if !sock.is_empty() { c.args(["-L", &sock]); }
-                    let _ = c.args(["attach-session", "-t", &format!("={t}")]).status();
-                }
-                None => eprintln!("no tmux-backed session named '{want}' (try `agentdeck list`)"),
-            }
+            headless::attach_by_name(args.get(2).map(String::as_str).unwrap_or(""));
+            true
+        }
+        Some("restore") => {
+            headless::restore();
+            true
+        }
+        Some("console") => {
+            headless::console();
+            true
+        }
+        Some("remote") => {
+            headless::remote();
             true
         }
         Some("--help") | Some("-h") => {
-            println!("agentdeck            launch the GUI\nagentdeck list           print workspace/group/name/session table\nagentdeck attach <name>  attach to an agent's tmux session (ssh-friendly)\nagentdeck import         print running agent sessions (JSON)\n\nstate: {}", state_path().display());
+            println!("tyotor                   launch the GUI\ntyotor restore           start every autostart agent under tmux (no GUI; e.g. at login)\ntyotor remote            open the supervisor console (use over ssh / Reach)\ntyotor console           the console itself (numbered menu)\ntyotor list           print workspace/group/name/session table\ntyotor attach <name>  attach to an agent's tmux session (ssh-friendly)\ntyotor import         print running agent sessions (JSON)\n\nstate: {}", state_path().display());
             true
         }
         _ => false,
@@ -161,6 +174,12 @@ pub fn run() {
         .manage(mgr.clone())
         .setup(move |app| {
             spawn_watcher(app.handle().clone(), mgr.clone());
+            ctl::serve(app.handle().clone());
+            // the supervisor console session, so remote access is always one `tyotor remote` away
+            let st = headless::load();
+            if st["settings"]["backend"].as_str().unwrap_or("tmux") == "tmux" {
+                headless::ensure_supervisor(&headless::settings(&st));
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -174,6 +193,7 @@ pub fn run() {
             pty::pty_kill,
             pty::tmux_rename,
             pty::tmux_list,
+            parley::parley_rooms,
         ])
         .on_window_event(|win, ev| {
             if let tauri::WindowEvent::Destroyed = ev {
@@ -184,5 +204,5 @@ pub fn run() {
             }
         })
         .run(tauri::generate_context!())
-        .expect("error while running AgentDeck");
+        .expect("error while running Tyotor");
 }

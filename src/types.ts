@@ -3,7 +3,7 @@ export interface Profile {
   label: string;
   command: string;
   args: string[];
-  /** contains {sid} => AgentDeck preassigns the session id */
+  /** contains {sid} => Tyotor preassigns the session id */
   newArgs: string[];
   resumeArgs: string[];
   resumeLastArgs: string[];
@@ -41,14 +41,18 @@ export interface Session {
   tmuxName?: string;
   /** role brief; sent only when the agent has to start fresh */
   job?: string;
+  /** rooms this agent is MEANT to be in (deck-side intent; Parley holds actual membership) */
   rooms: string[];
   startup?: string;
   order: number;
   /** stopped to save memory; Restore all leaves it asleep, ▶ wakes it (resume) */
   hibernated?: boolean;
+  /** per-session backend override (e.g. moved under tmux for remote access) */
+  backend?: "tmux" | "pty";
 }
 
-export type Target = "focused" | "selected" | "group" | "workspace" | "all";
+/** `room:<conv>` = every deck agent that is a member of that Parley room */
+export type Target = "focused" | "selected" | "group" | "workspace" | "all" | `room:${string}`;
 
 export interface ToolButton {
   label: string;
@@ -57,7 +61,7 @@ export interface ToolButton {
   ask?: string;
   submit: boolean;
   /** special actions instead of typing */
-  action?: "rejoin-rooms" | "interrupt";
+  action?: "join-intended" | "interrupt";
   target?: Target;
 }
 
@@ -68,8 +72,10 @@ export interface Settings {
   keepShell: boolean;
   restoreOnLaunch: boolean;
   staggerMs: number;
-  autoJoinRooms: boolean;
   joinTemplate: string;
+  /** Parley gateway + box token; empty = read ~/.config/parley/hook.env */
+  parleyGw: string;
+  parleyToken: string;
   fontSize: number;
   fontFamily: string;
   /** xterm lines per pane; keep small — tmux / agent resume hold the real history */
@@ -86,7 +92,7 @@ export interface AppState {
   toolbar: ToolButton[];
   settings: Settings;
   activeWorkspace?: string;
-  ui: { toolbarX: number; toolbarY: number; toolbarTarget: Target; toolbarCollapsed: boolean; broadcast: Broadcast; sidebar: boolean };
+  ui: { toolbarX: number; toolbarY: number; toolbarTarget: Target; toolbarCollapsed: boolean; broadcast: Broadcast; sidebar: boolean; sideView: "tabs" | "rooms" };
 }
 
 export interface LiveAgent {
@@ -119,5 +125,13 @@ export interface TmuxSession {
   windows: number;
   attached: boolean;
   cwd: string;
-  agentdeckId?: string;
+  tyotorId?: string;
+}
+
+export interface RoomsSnapshot {
+  ok: boolean;
+  error?: string;
+  gw?: string;
+  agents: Record<string, { conv: string; unread: number }[]>;
+  rooms: { conv: string; title?: string; members: number; messages: number }[];
 }

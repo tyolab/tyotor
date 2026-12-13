@@ -1,0 +1,448 @@
+//! Headless Tyotor: no GUI, just tmux.
+//!
+//!   tyotor restore            start every autostart agent in tmux (e.g. at boot / login)
+//!   tyotor console            numbered, phone-friendly control menu
+//!   tyotor remote             ensure the `supervisor` tmux session (running the console) and attach;
+//!                             what you run over ssh (e.g. from the Reach app)
+//!   tyotor attach <name>      jump straight into one agent (starting it under tmux if needed)
+//!
+//! While the GUI runs it owns state.json, so state-changing actions are delegated to it
+//! over the ctl socket; otherwise we act directly and write state ourselves.
+
+use crate::{ctl, discover, pty};
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::io::{BufRead, Write};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+pub const SUPERVISOR: &str = "supervisor";
+
+pub fn load() -> Value {
+    std::fs::read_to_string(crate::state_path())
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_else(|| json!({"workspaces": [], "sessions": [], "profiles": [], "settings": {}}))
+}
+
+fn save(st: &Value) {
+    if let Err(e) = crate::write_state(st.clone()) {
+        eprintln!("tyotor: failed to save state: {e}");
+    }
+}
+
+/// Settings for headless work: always tmux, default to our own socket.
+pub fn settings(st: &Value) -> pty::Settings {
+    let mut s: pty::Settings = serde_json::from_value(st["settings"].clone()).unwrap_or_else(|_| {
+        serde_json::from_value(json!({})).expect("defaults")
+    });
+    s.backend = "tmux".into();
+    if st["settings"].get("tmuxSocket").is_none() {
+        s.tmux_socket = Some("tyotor".into());
+    }
+    s
+}
+
+fn str_(v: &Value, k: &str) -> String {
+    v[k].as_str().unwrap_or("").to_string()
+}
+
+fn kind_of(s: &Value) -> &'static str {
+    match s["profile"].as_str() {
+        Some("shell") => "shell",
+        Some("attach") => "attach",
+        _ => "agent",
+    }
+}
+
+pub fn tmux_name_of(s: &Value, set: &pty::Settings) -> String {
+    s["tmuxName"].as_str().filter(|x| !x.is_empty()).map(String::from).unwrap_or_else(|| pty::default_tmux_name(&str_(s, "name"), set))
+}
+
+/// Sessions in display order: by workspace order, then session order.
+pub fn ordered(st: &Value) -> Vec<usize> {
+    let ws: Vec<String> = st["workspaces"].as_array().into_iter().flatten().map(|w| str_(w, "id")).collect();
+    let ss = st["sessions"].as_array().cloned().unwrap_or_default();
+    let mut idx: Vec<usize> = (0..ss.len()).collect();
+    idx.sort_by_key(|&i| {
+        let w = ws.iter().position(|x| *x == str_(&ss[i], "workspaceId")).unwrap_or(usize::MAX);
+        (w, ss[i]["order"].as_f64().unwrap_or(0.0) as i64)
+    });
+    idx
+}
+
+fn req_for(st: &Value, s: &Value) -> pty::SpawnReq {
+    let profile = st["profiles"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|p| p["id"] == s["profile"])
+        .and_then(|p| serde_json::from_value::<pty::Profile>(p.clone()).ok());
+    pty::SpawnReq {
+        id: str_(s, "id"),
+        kind: kind_of(s).into(),
+        profile,
+        name: str_(s, "name"),
+        agent: s["agent"].as_str().map(String::from),
+        cwd: str_(s, "cwd"),
+        args: s["args"].as_array().into_iter().flatten().filter_map(|a| a.as_str().map(String::from)).collect(),
+        session_id: s["sessionId"].as_str().map(String::from),
+        launched_before: s["launchedBefore"].as_bool().unwrap_or(false),
+        fresh: false,
+        startup: s["startup"].as_str().map(String::from),
+        tmux_name: s["tmuxName"].as_str().map(String::from),
+        env: HashMap::new(),
+        cols: 200,
+        rows: 50,
+    }
+}
+
+fn tmux(set: &pty::Settings) -> Command {
+    let mut c = Command::new("tmux");
+    c.args(pty::tmux_base(&set.tmux_socket));
+    c
+}
+
+pub fn tmux_sessions(set: &pty::Settings) -> Vec<String> {
+    tmux(set)
+        .args(["list-sessions", "-F", "#{session_name}"])
+        .stderr(Stdio::null())
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).lines().map(String::from).collect())
+        .unwrap_or_default()
+}
+
+/// Type text into a tmux session, Enter sent separately (so TUIs submit, not paste).
+pub fn send_keys(set: &pty::Settings, name: &str, text: &str, submit: bool) {
+    let t = format!("={name}:");
+    if !text.is_empty() {
+        let _ = tmux(set).args(["send-keys", "-t", &t, "-l", text]).status();
+    }
+    if submit {
+        std::thread::sleep(Duration::from_millis(150));
+        let _ = tmux(set).args(["send-keys", "-t", &t, "Enter"]).status();
+    }
+}
+
+/// Wait until a pane has drawn something and stopped changing.
+fn wait_quiet(set: &pty::Settings, name: &str) {
+    let t0 = Instant::now();
+    let (mut last, mut same) = (String::new(), 0);
+    while t0.elapsed() < Duration::from_secs(40) {
+        std::thread::sleep(Duration::from_millis(500));
+        let cur = tmux(set)
+            .args(["capture-pane", "-p", "-t", &format!("={name}:")])
+            .stderr(Stdio::null())
+            .output()
+            .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
+            .unwrap_or_default();
+        same = if cur == last && !cur.trim().is_empty() { same + 1 } else { 0 };
+        last = cur;
+        if same >= 3 {
+            return;
+        }
+    }
+}
+
+/// Start (or find) one session under tmux. Mutates `st` (sid, tmuxName, backend) — caller saves.
+/// Returns the mode and an optional thread that delivers the job brief.
+pub fn start_one(st: &mut Value, i: usize) -> Result<(String, Option<std::thread::JoinHandle<()>>), String> {
+    let set = settings(st);
+    let s = st["sessions"][i].clone();
+    let req = req_for(st, &s);
+    let mut req = req;
+    req.tmux_name = Some(tmux_name_of(&s, &set));
+    let plan = pty::plan(&req, &set, true)?;
+    if plan.mode != "reattach" && plan.mode != "attach" {
+        pty::tmux_create(&plan, &set, &req.id, req.cols, req.rows)?;
+    }
+    let ss = &mut st["sessions"][i];
+    if let Some(sid) = &plan.sid {
+        ss["sessionId"] = json!(sid);
+    }
+    ss["tmuxName"] = json!(plan.tmux_name);
+    ss["launchedBefore"] = json!(true);
+    ss["backend"] = json!("tmux");
+    ss["hibernated"] = json!(false);
+    let job = (plan.mode == "new").then(|| str_(&s, "job")).filter(|j| !j.is_empty());
+    let th = job.map(|job| {
+        let (set, name) = (set.clone(), plan.tmux_name.clone().unwrap_or_default());
+        std::thread::spawn(move || {
+            wait_quiet(&set, &name);
+            send_keys(&set, &name, &job, true);
+        })
+    });
+    Ok((plan.mode, th))
+}
+
+/// `tyotor restore`: bring back every autostart, non-hibernated session under tmux.
+pub fn restore() {
+    if ctl::gui_running() {
+        let _ = ctl::request(json!({"cmd": "restore"}));
+        println!("GUI is running — asked it to restore.");
+        return;
+    }
+    let mut st = load();
+    let set = settings(&st);
+    let stagger = st["settings"]["staggerMs"].as_u64().unwrap_or(400);
+    let mut jobs = vec![];
+    for i in ordered(&st) {
+        let s = &st["sessions"][i];
+        if s["autostart"] == json!(false) || s["hibernated"] == json!(true) || kind_of(s) == "attach" {
+            continue;
+        }
+        let name = str_(s, "name");
+        match start_one(&mut st, i) {
+            Ok((mode, th)) => {
+                println!("{:<28} {mode}", name);
+                jobs.extend(th);
+                if mode != "reattach" {
+                    std::thread::sleep(Duration::from_millis(stagger));
+                }
+            }
+            Err(e) => println!("{:<28} FAILED: {e}", name),
+        }
+    }
+    save(&st);
+    ensure_supervisor(&set);
+    for j in jobs {
+        let _ = j.join();
+    }
+}
+
+pub fn ensure_supervisor(set: &pty::Settings) {
+    if !pty::own_socket(set) || pty::tmux_has(&set.tmux_socket, SUPERVISOR) {
+        return;
+    }
+    let exe = std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_else(|_| "tyotor".into());
+    // respawn loop: the console never stays dead
+    let cmd = format!("while :; do {} console; sleep 1; done", pty::sh_quote(&exe));
+    let _ = tmux(set)
+        .args(["new-session", "-d", "-s", SUPERVISOR, "-x", "80", "-y", "30", "sh", "-c", &cmd])
+        .args([";", "set-option", "-t", SUPERVISOR, "status", "on"])
+        .args([";", "set-option", "-t", SUPERVISOR, "status-left", " Tyotor supervisor "])
+        .args([";", "set-option", "-t", SUPERVISOR, "status-right", "F12/Alt+0: back here · F12 here: detach "])
+        .stderr(Stdio::null())
+        .status();
+}
+
+fn in_our_tmux(set: &pty::Settings) -> bool {
+    let sock = set.tmux_socket.clone().unwrap_or_default();
+    std::env::var("TMUX").map(|t| !sock.is_empty() && t.contains(&format!("/{sock},"))).unwrap_or(false)
+}
+
+/// Switch this client to `name` (inside tmux) or attach to it (plain terminal).
+fn switch_to(set: &pty::Settings, name: &str) {
+    if in_our_tmux(set) {
+        let _ = tmux(set).args(["switch-client", "-t", &format!("={name}")]).status();
+    } else {
+        let _ = tmux(set).args(["attach-session", "-t", &format!("={name}")]).status();
+    }
+}
+
+/// `tyotor remote`: what you run over ssh. Ensures the supervisor and attaches to it.
+pub fn remote() {
+    let st = load();
+    let set = settings(&st);
+    if !pty::own_socket(&set) {
+        eprintln!("remote needs Tyotor's own tmux server (Settings → tmux socket, e.g. 'tyotor')");
+        return;
+    }
+    ensure_supervisor(&set);
+    #[cfg(unix)]
+    if !in_our_tmux(&set) {
+        use std::os::unix::process::CommandExt;
+        let err = tmux(&set).args(["attach-session", "-t", &format!("={SUPERVISOR}")]).exec();
+        eprintln!("tmux: {err}");
+        return;
+    }
+    switch_to(&set, SUPERVISOR);
+}
+
+/// Make sure a session is running under tmux, then return its tmux name.
+fn ensure_tmux(st: &mut Value, i: usize, gui: bool) -> Result<String, String> {
+    let set = settings(st);
+    let s = st["sessions"][i].clone();
+    let name = tmux_name_of(&s, &set);
+    if pty::tmux_has(&set.tmux_socket, &name) {
+        return Ok(name);
+    }
+    if gui {
+        // GUI owns it (maybe on a plain pty): ask it to restart under tmux, resuming.
+        ctl::request(json!({"cmd": "to-tmux", "id": str_(&s, "id")}))?;
+        let t0 = Instant::now();
+        while t0.elapsed() < Duration::from_secs(30) {
+            std::thread::sleep(Duration::from_millis(500));
+            let fresh = load();
+            let n = fresh["sessions"].as_array().into_iter().flatten().find(|x| x["id"] == s["id"]).map(|x| tmux_name_of(x, &set)).unwrap_or(name.clone());
+            if pty::tmux_has(&set.tmux_socket, &n) {
+                return Ok(n);
+            }
+        }
+        return Err("GUI did not bring it up under tmux within 30s".into());
+    }
+    let (_, th) = start_one(st, i)?;
+    save(st);
+    drop(th); // job thread keeps running detached
+    Ok(tmux_name_of(&st["sessions"][i], &set))
+}
+
+pub fn attach_by_name(want: &str) {
+    let mut st = load();
+    let gui = ctl::gui_running();
+    let hit = ordered(&st).into_iter().find(|&i| {
+        let s = &st["sessions"][i];
+        [str_(s, "name"), str_(s, "agent"), str_(s, "tmuxName")].iter().any(|x| x == want)
+    });
+    match hit {
+        Some(i) => match ensure_tmux(&mut st, i, gui) {
+            Ok(n) => {
+                let set = settings(&st);
+                eprintln!("attaching to '{n}' — F12 / Alt+0 for the supervisor console");
+                ensure_supervisor(&set);
+                switch_to(&set, &n);
+            }
+            Err(e) => eprintln!("{want}: {e}"),
+        },
+        None => eprintln!("no session named '{want}' (try `tyotor list`)"),
+    }
+}
+
+fn fmt_mem(kb: u64) -> String {
+    if kb > 1_048_576 { format!("{:.1}G", kb as f64 / 1_048_576.0) } else { format!("{}M", kb / 1024) }
+}
+
+/// `tyotor console`: numbered menu sized for a phone. Type a number to jump in.
+pub fn console() {
+    let stdin = std::io::stdin();
+    let mut msg = String::new();
+    loop {
+        let mut st = load();
+        let set = settings(&st);
+        let gui = ctl::gui_running();
+        let live = discover::by_tyotor_id();
+        let tm: std::collections::HashSet<String> = tmux_sessions(&set).into_iter().collect();
+        let order = ordered(&st);
+        let ws: HashMap<String, String> = st["workspaces"].as_array().into_iter().flatten().map(|w| (str_(w, "id"), str_(w, "name"))).collect();
+        let total: u64 = live.values().map(|l| l.rss_kb).sum();
+
+        let mut o = String::from("\x1b[2J\x1b[H");
+        o += &format!("\x1b[1;36mTyotor\x1b[0m · {} sessions · agents {} · GUI {}\n", order.len(), fmt_mem(total), if gui { "\x1b[32mon\x1b[0m" } else { "off" });
+        let mut cur_ws = String::new();
+        for (n, &i) in order.iter().enumerate() {
+            let s = &st["sessions"][i];
+            let w = ws.get(&str_(s, "workspaceId")).cloned().unwrap_or_default();
+            if w != cur_ws {
+                o += &format!("\x1b[2m── {w} ──\x1b[0m\n");
+                cur_ws = w;
+            }
+            let id = str_(s, "id");
+            let tname = tmux_name_of(s, &set);
+            let l = live.get(&id);
+            let in_tmux = tm.contains(&tname);
+            let (sym, st_txt) = if s["hibernated"] == json!(true) {
+                ("💤", "sleep".to_string())
+            } else if let Some(l) = l {
+                (if in_tmux { "\x1b[32m●\x1b[0m" } else { "\x1b[33m◐\x1b[0m" }, l.status.clone().unwrap_or_else(|| "run".into()))
+            } else if in_tmux {
+                ("\x1b[32m●\x1b[0m", "shell".into())
+            } else {
+                ("\x1b[2m○\x1b[0m", "stop".into())
+            };
+            let rooms: Vec<String> = s["rooms"].as_array().into_iter().flatten().filter_map(|r| r.as_str().map(|r| format!("#{r}"))).collect();
+            o += &format!(
+                "{:>3} {sym} {:<22.22} {:<5} {:>5} {}\n",
+                n + 1,
+                str_(s, "name"),
+                st_txt,
+                l.map(|l| fmt_mem(l.rss_kb)).unwrap_or_default(),
+                rooms.join(" ")
+            );
+        }
+        o += "\x1b[2m● tmux  ◐ GUI-only (n = move under tmux)  ○ stopped\x1b[0m\n";
+        o += "\x1b[2mn attach · rn restart · hn sleep · wn wake · sn <text> send · R restore all · q detach\x1b[0m\n";
+        if !msg.is_empty() {
+            o += &format!("\x1b[33m{msg}\x1b[0m\n");
+            msg.clear();
+        }
+        o += "> ";
+        print!("{o}");
+        let _ = std::io::stdout().flush();
+
+        let mut line = String::new();
+        if stdin.lock().read_line(&mut line).unwrap_or(0) == 0 {
+            return; // EOF
+        }
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        if line == "q" {
+            if in_our_tmux(&set) {
+                let _ = tmux(&set).args(["detach-client"]).status();
+                continue;
+            }
+            return;
+        }
+        if line == "R" {
+            if gui {
+                let _ = ctl::request(json!({"cmd": "restore"}));
+                msg = "asked GUI to restore all".into();
+            } else {
+                restore();
+            }
+            continue;
+        }
+        let (verb, rest) = match line.chars().next() {
+            Some(c) if c.is_ascii_alphabetic() => (c, &line[1..]),
+            _ => ('a', line),
+        };
+        let (num, text) = rest.split_once(' ').map(|(a, b)| (a, b.trim())).unwrap_or((rest, ""));
+        let Some(&i) = num.trim().parse::<usize>().ok().and_then(|n| order.get(n.wrapping_sub(1))) else {
+            msg = format!("? {line}");
+            continue;
+        };
+        let s = st["sessions"][i].clone();
+        let id = str_(&s, "id");
+        let tname = tmux_name_of(&s, &set);
+        let r: Result<String, String> = match verb {
+            'a' | 't' => ensure_tmux(&mut st, i, gui).map(|n| {
+                if verb == 'a' {
+                    switch_to(&set, &n);
+                }
+                format!("{} under tmux as '{n}'", str_(&s, "name"))
+            }),
+            's' if !text.is_empty() => {
+                if tm.contains(&tname) {
+                    send_keys(&set, &tname, text, true);
+                    Ok("sent".into())
+                } else if gui {
+                    ctl::request(json!({"cmd": "send", "id": id, "text": text})).map(|_| "sent via GUI".into())
+                } else {
+                    Err("not running".into())
+                }
+            }
+            'r' | 'h' | 'w' if gui => {
+                let cmd = match verb { 'r' => "restart", 'h' => "hibernate", _ => "wake" };
+                ctl::request(json!({"cmd": cmd, "id": id})).map(|_| format!("{cmd}: asked GUI"))
+            }
+            'h' => {
+                let _ = tmux(&set).args(["kill-session", "-t", &format!("={tname}")]).status();
+                st["sessions"][i]["hibernated"] = json!(true);
+                save(&st);
+                Ok("hibernated".into())
+            }
+            'r' | 'w' => {
+                if verb == 'r' {
+                    let _ = tmux(&set).args(["kill-session", "-t", &format!("={tname}")]).status();
+                }
+                start_one(&mut st, i).map(|(m, _)| {
+                    save(&st);
+                    m
+                })
+            }
+            _ => Err(format!("? {line}")),
+        };
+        msg = r.unwrap_or_else(|e| format!("error: {e}"));
+    }
+}
