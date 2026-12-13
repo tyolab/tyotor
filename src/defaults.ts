@@ -49,6 +49,8 @@ export const DEFAULT_TOOLBAR: ToolButton[] = [
   { label: "Say", text: "/say {input}", ask: "room message…", submit: true },
   { label: "Catch up", text: "/catchup", submit: true },
   { label: "Join intended rooms", text: "", action: "join-intended", submit: true },
+  { label: "👁 Watch", text: "", action: "watch-on", submit: false },
+  { label: "Unwatch", text: "", action: "watch-off", submit: false },
   { label: "Who am I", text: "Your Parley handle is {agent} and your name is {name}. Confirm in one line.", submit: true },
   { label: "Continue", text: "continue", submit: true },
   { label: "Esc", text: "", action: "interrupt", submit: false },
@@ -71,6 +73,10 @@ export function defaultState(): AppState {
       joinTemplate: "/join {room}",
       parleyGw: "",
       parleyToken: "",
+      watchPrompt:
+        "[tyotor watch] New Parley message(s) in {rooms}. Catch up on those rooms now (newest first) and reply in the room only where you are addressed or your role is needed. If nothing needs you, do not post — just say \"nothing for me\".",
+      watchMinSec: 60,
+      watchMaxPerHour: 12,
       fontSize: 13,
       scrollback: 1500,
       autoHibernateMin: 0,
@@ -87,6 +93,8 @@ export function migrate(s: Partial<AppState>): AppState {
   const out: AppState = { ...d, ...s, settings: { ...d.settings, ...(s.settings || {}) }, ui: { ...d.ui, ...(s.ui || {}) } } as AppState;
   const have = new Set(out.profiles.map((p) => p.id));
   for (const p of DEFAULT_PROFILES) if (!have.has(p.id)) out.profiles.push(p);
+  if (!out.toolbar.some((b) => b.action === "watch-on"))
+    out.toolbar.push(...DEFAULT_TOOLBAR.filter((b) => b.action === "watch-on" || b.action === "watch-off"));
   for (const b of out.toolbar) if ((b.action as string) === "rejoin-rooms") (b.action = "join-intended"), (b.label = "Join intended rooms");
   if (!out.workspaces.length) out.workspaces = d.workspaces;
   out.sessions = out.sessions.map((x, i) => Object.assign({ rooms: [], args: [], autostart: true, order: i }, x));

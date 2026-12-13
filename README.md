@@ -11,6 +11,10 @@ Gemini, opencode, Kimi, pi, aider or anything else.
 - **Floating command bar**: Parley `/join`, `/say`, `/catchup`… to focused / selected / group / tab / all.
 - **Memory-aware**: Tauri (no Electron), small scrollback, no terminal objects for stopped panes,
   hibernate idle agents, RSS per agent.
+- **Parley rooms**: see which rooms each agent is in vs. meant to be in; target a whole room.
+- **👁 Watch rooms**: nudge an idle agent when its rooms get messages (never interrupts, loop-guarded).
+- **Remote control**: `ssh box -t tyotor remote` → supervisor console → jump into any agent (F12 back).
+- **Headless restore**: `tyotor restore` brings every agent back under tmux, no GUI needed.
 - **Import** agents already running in Terminator (or anywhere) with their ids and handles.
 
 Docs: [requirements](docs/REQUIREMENTS.md) · [design & architecture](docs/ARCHITECTURE.md)
@@ -23,6 +27,6 @@ npm run tauri dev          # needs Rust + webkit2gtk-4.1 dev libs on Linux
 cd src-tauri && cargo test
 ```
 
-CLI (no GUI): `tyotor list`, `tyotor attach <name>`, `tyotor import`.
+CLI (no GUI): `tyotor list`, `tyotor restore`, `tyotor remote`, `tyotor console`, `tyotor attach <name>`, `tyotor import`.
 
 MIT licensed.

@@ -113,3 +113,27 @@ table.imp input:not([type=checkbox]) { width: 100%; padding: 3px 5px; }
 .ph-body { height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; color: var(--dim); }
 .ph-name { font-size: 16px; color: var(--fg); font-weight: 600; }
 .dot.hibernated { background: #4b5a7a; }
+
+.pane-head button.eye { opacity: .35; }
+.pane-head button.eye.on { opacity: 1; filter: drop-shadow(0 0 3px var(--accent)); }
+.pane-head button.eye.paused { opacity: 1; filter: grayscale(1) drop-shadow(0 0 3px var(--bad)); }
+.eye-s { font-size: 10px; }
+.chip.watched { text-decoration: underline; text-underline-offset: 2px; }
+
+/* Parley rooms */
+.chips { display: inline-flex; gap: 3px; flex-wrap: nowrap; overflow: hidden; }
+.chip { font-size: 10px; padding: 0 5px; border-radius: 8px; cursor: pointer; white-space: nowrap; border: 1px solid var(--rc); color: var(--rc); }
+.chip.joined { background: color-mix(in srgb, var(--rc) 22%, transparent); }
+.chip.missing { border-style: dashed; color: var(--busy); border-color: var(--busy); }
+.chip.extra { opacity: .6; }
+.chip b { margin-left: 3px; color: var(--fg); }
+.chip.more { border-color: var(--line); color: var(--dim); }
+.rdot { width: 7px; height: 7px; border-radius: 50%; background: var(--rc); flex: none; display: inline-block; }
+.rdot.missing { background: none; border: 1px dashed var(--busy); }
+.viewtoggle { display: flex; gap: 2px; margin-bottom: 8px; }
+.viewtoggle button { flex: 1; }
+.viewtoggle button.on { border-color: var(--accent); color: var(--accent); }
+.room { margin-bottom: 8px; }
+.room-head { display: flex; gap: 6px; align-items: center; padding: 3px 6px; cursor: pointer; font-weight: 600; color: var(--rc, var(--fg)); }
+.row.missing { color: var(--busy); }
+.unread { font-size: 10px; background: var(--accent); color: #062018; border-radius: 8px; padding: 0 5px; }

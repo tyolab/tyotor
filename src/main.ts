@@ -25,6 +25,13 @@ interface Runtime {
   running: boolean;
   status: "idle" | "busy" | "exited" | "stopped" | "starting" | "hibernated";
   idleSince: number;
+  /** last time the user typed into this pane — watch never types over a human */
+  lastInput: number;
+  /** watch bookkeeping */
+  wakes: number[];
+  wakeUnread: number;
+  backoff: number;
+  watchPaused?: string;
   lastOut: number;
   mode?: string;
   attention: boolean;
@@ -68,7 +75,7 @@ function ensureRuntime(s: Session): Runtime {
     renderStage();
   });
   new ResizeObserver(() => fitSoon(s.id)).observe(body);
-  rt = { pane, body, running: false, status: s.hibernated ? "hibernated" : "stopped", lastOut: 0, idleSince: 0, attention: false };
+  rt = { pane, body, running: false, status: s.hibernated ? "hibernated" : "stopped", lastOut: 0, idleSince: 0, attention: false, lastInput: 0, wakes: [], wakeUnread: 0, backoff: 0 };
   RT.set(s.id, rt);
   placeholder(s);
   return rt;
@@ -101,6 +108,7 @@ function ensureTerm(s: Session): Terminal {
   rt.body.replaceChildren();
   term.open(rt.body);
   term.onData((d) => {
+    rt.lastInput = Date.now();
     for (const t of broadcastTargets(s)) invoke("pty_write", { id: t.id, data: d }).catch(() => {});
   });
   term.onResize(({ cols, rows }) => rt.running && invoke("pty_resize", { id: s.id, cols, rows }).catch(() => {}));
@@ -346,6 +354,7 @@ listen<{ cmd: string; id?: string; text?: string }>("ctl", async (ev) => {
   else if (cmd === "hibernate") await hibernate(s);
   else if (cmd === "wake") await start(s);
   else if (cmd === "send" && text) await typeInto(s, text, true);
+  else if (cmd === "watch") setWatch(s, !s.watch?.on);
   toast(`remote: ${cmd} ${s.name}`);
 });
 
@@ -364,11 +373,17 @@ async function refreshRooms() {
     ROOMS = { ok: false, error: String(e), agents: {}, rooms: [] };
   }
   roomsBusy = false;
+  watchTick();
   renderSidebar();
   renderHeads();
   renderToolbar();
 }
-setInterval(refreshRooms, 30000);
+// 15s while anything is watched (responsiveness), else 30s
+let roomTick = 0;
+setInterval(() => {
+  roomTick++;
+  if (S.sessions.some((s) => s.watch?.on) || roomTick % 2 === 0) refreshRooms();
+}, 15000);
 const refreshRoomsSoon = () => setTimeout(refreshRooms, 6000);
 
 /** actual membership (Parley) for a session */
@@ -398,8 +413,9 @@ function roomChips(s: Session, max = 6): HTMLElement {
     const tip = state === "joined" ? `${conv}: member${a!.unread ? `, ${a!.unread} unread` : ""} — click to target this room`
       : state === "extra" ? `${conv}: member, but not in this agent's intended rooms — click to add`
       : ROOMS.ok ? `${conv}: intended but NOT a member — click to send /join` : `${conv}: intended (Parley unreachable)`;
+    const watched = s.watch?.on && watchedRooms(s).includes(conv);
     box.appendChild(h("span", {
-      class: `chip ${state}`, style: `--rc:${roomColor(conv)}`, title: tip,
+      class: `chip ${state} ${watched ? "watched" : ""}`, style: `--rc:${roomColor(conv)}`, title: tip + (watched ? " · 👁 watched" : ""),
       onclick: (e: MouseEvent) => {
         e.stopPropagation();
         if (state === "missing" && ROOMS.ok) typeInto(s, S.settings.joinTemplate.replace("{room}", conv), true).then(refreshRoomsSoon);
@@ -410,6 +426,76 @@ function roomChips(s: Session, max = 6): HTMLElement {
   }
   if (names.length > max) box.appendChild(h("span", { class: "chip more", title: names.slice(max).join(", ") }, [`+${names.length - max}`]));
   return box;
+}
+
+// ---------------------------------------------------------------- watch rooms
+
+const watchedRooms = (s: Session) => (s.watch?.rooms.length ? s.watch.rooms : actualRooms(s).map((r) => r.conv));
+
+/**
+ * For each watching agent: if its watched rooms have unread, it is idle, and the human
+ * isn't typing in it, type the watch prompt. Backs off while unread isn't consumed and
+ * pauses after watchMaxPerHour nudges (agents replying to each other forever).
+ */
+function watchTick() {
+  if (!ROOMS.ok) return;
+  const now = Date.now();
+  for (const s of S.sessions) {
+    const rt = RT.get(s.id);
+    if (!s.watch?.on || !rt?.running || rt.watchPaused) continue;
+    const want = new Set(watchedRooms(s));
+    const hot = actualRooms(s).filter((r) => want.has(r.conv) && r.unread > 0);
+    const unread = hot.reduce((a, r) => a + r.unread, 0);
+    if (!unread) {
+      rt.backoff = 0;
+      continue;
+    }
+    if (rt.status !== "idle" || now - rt.lastInput < 20000) continue; // queue until idle & untouched
+    const last = rt.wakes[rt.wakes.length - 1] || 0;
+    if (now - last < S.settings.watchMinSec * 1000 * 2 ** rt.backoff) continue;
+    rt.wakes = rt.wakes.filter((t) => now - t < 3600000);
+    if (rt.wakes.length >= S.settings.watchMaxPerHour) {
+      rt.watchPaused = `loop guard: ${rt.wakes.length} nudges in the last hour`;
+      toast(`${s.name}: watch paused (${rt.watchPaused}) — click 👁 to resume`);
+      renderHeads();
+      continue;
+    }
+    if (last && unread >= rt.wakeUnread) rt.backoff = Math.min(rt.backoff + 1, 5); // last nudge didn't consume
+    rt.wakes.push(now);
+    rt.wakeUnread = unread;
+    const prompt = (s.watch.prompt || S.settings.watchPrompt)
+      .replace(/\{rooms\}/g, hot.map((r) => `#${r.conv} (${r.unread})`).join(", "))
+      .replace(/\{name\}/g, s.name).replace(/\{agent\}/g, handle(s));
+    typeInto(s, prompt, true).then(refreshRoomsSoon);
+  }
+}
+
+function setWatch(s: Session, on: boolean) {
+  s.watch = { rooms: [], ...s.watch, on };
+  const rt = RT.get(s.id);
+  if (rt) (rt.watchPaused = undefined), (rt.backoff = 0), (rt.wakes = []);
+  save();
+  renderHeads();
+  renderSidebar();
+  if (on) refreshRooms();
+}
+
+function watchDialog(s: Session) {
+  const all = [...new Set([...s.rooms, ...actualRooms(s).map((r) => r.conv)])].sort();
+  const w = s.watch ?? { on: true, rooms: [] };
+  const allBox = h("input", { type: "checkbox", checked: !w.rooms.length }) as HTMLInputElement;
+  const boxes = all.map((c) => [c, h("input", { type: "checkbox", checked: w.rooms.includes(c) }) as HTMLInputElement] as const);
+  const prompt = h("textarea", { rows: 4, placeholder: S.settings.watchPrompt }, [w.prompt || ""]) as HTMLTextAreaElement;
+  modal(`Watch rooms — ${s.name}`, [
+    h("p", { class: "hint" }, ["When a watched room gets new messages and this agent is idle (and you're not typing in it), Tyotor types the prompt below. Busy agents are never interrupted; nudges back off and pause after the hourly limit."]),
+    h("label", { class: "fr" }, [allBox, h("span", {}, ["all rooms it is in (follows membership)"])]),
+    ...boxes.map(([c, b]) => h("label", { class: "fr" }, [b, h("span", { class: "chip joined", style: `--rc:${roomColor(c)}` }, [c])])),
+    h("p", { class: "hint" }, ["Prompt (empty = default; {rooms} {name} {agent}):"]), prompt,
+  ], () => {
+    s.watch = { on: true, rooms: allBox.checked ? [] : boxes.filter(([, b]) => b.checked).map(([c]) => c), prompt: prompt.value.trim() || undefined };
+    setWatch(s, true);
+    return true;
+  }, "Watch");
 }
 
 // ---------------------------------------------------------------- focus / selection
@@ -517,6 +603,7 @@ function renderSidebar() {
               h("div", { class: `row ${s.id === focusedId ? "focused" : ""}`, onclick: () => setFocus(s.id), oncontextmenu: (e: MouseEvent) => sessMenu(e, s) }, [
                 h("input", { type: "checkbox", checked: selected.has(s.id), onclick: (e: Event) => { e.stopPropagation(); (e.target as HTMLInputElement).checked ? selected.add(s.id) : selected.delete(s.id); } }),
                 dot(s.id),
+                s.watch?.on ? h("span", { class: "eye-s", title: "watching rooms" }, ["👁"]) : "",
                 h("span", { class: "nm", title: `${handle(s)}\n${s.cwd}\n${s.profile} ${s.sessionId ?? ""}` }, [s.hibernated ? `💤 ${s.name}` : s.name]),
                 ...[...new Set([...s.rooms, ...actualRooms(s).map((r) => r.conv)])].slice(0, 4).map((c) => {
                   const ok = actualRooms(s).some((r) => r.conv === c);
@@ -709,6 +796,14 @@ function renderHeads() {
       S.ui.broadcast !== "off" && focusedId && broadcastTargets(sess(focusedId)!).some((x) => x.id === id) ? h("span", { class: "bc", title: `broadcast: ${S.ui.broadcast}` }, ["📡"]) : "",
       h("span", { class: "sp" }),
       rt.running && rt.live?.rssKb ? h("span", { class: "mem" }, [fmtMem(rt.live.rssKb)]) : "",
+      s.profile !== "shell" && s.profile !== "attach"
+        ? h("button", {
+            class: `eye ${s.watch?.on ? (rt.watchPaused ? "paused" : "on") : ""}`,
+            title: s.watch?.on ? (rt.watchPaused ? `watch paused: ${rt.watchPaused} — click to resume` : `watching ${s.watch.rooms.length ? s.watch.rooms.join(", ") : "all its rooms"} — click to stop, right-click to configure`) : "watch rooms: nudge this agent when its rooms get messages (right-click to configure)",
+            onclick: () => setWatch(s, !s.watch?.on || !!rt.watchPaused),
+            oncontextmenu: (e: MouseEvent) => (e.preventDefault(), watchDialog(s)),
+          }, ["👁"])
+        : "",
       rt.running && s.profile !== "shell" && s.profile !== "attach" ? h("button", { title: "hibernate: stop & free memory, resume later", onclick: () => hibernate(s) }, ["💤"]) : "",
       h("button", { title: "zoom (Ctrl+Shift+Z)", onclick: () => toggleZoom(id) }, [zoomedId === id ? "▣" : "⤢"]),
       rt.running
@@ -770,6 +865,10 @@ async function runButton(b: ToolButton) {
     input = v;
   }
   for (const s of list) {
+    if (b.action === "watch-on" || b.action === "watch-off") {
+      setWatch(s, b.action === "watch-on");
+      continue;
+    }
     if (b.action === "interrupt") await invoke("pty_write", { id: s.id, data: "\x1b" });
     else if (b.action === "join-intended") {
       const have = new Set(actualRooms(s).map((r) => r.conv));
@@ -805,6 +904,10 @@ function sessMenu(e: MouseEvent, s: Session) {
     [running ? "Restart (resume)" : "Start", () => (running ? restart(s) : start(s))],
     ["Restart fresh (new conversation)", () => restart(s, true)],
     ...(running && s.profile !== "shell" ? [["💤 Hibernate (free memory)", () => hibernate(s)] as [string, () => void]] : []),
+    ...(s.profile !== "shell" && s.profile !== "attach" ? [
+      [s.watch?.on ? "👁 Stop watching rooms" : "👁 Watch rooms", () => setWatch(s, !s.watch?.on)] as [string, () => void],
+      ["👁 Watch settings…", () => watchDialog(s)] as [string, () => void],
+    ] : []),
     ...((s.backend || S.settings.backend) !== "tmux" ? [["Move under tmux (remote access)", () => toTmux(s)] as [string, () => void]] : []),
     ...(S.settings.backend === "tmux" && running ? [["Detach view (agent keeps running)", () => stop(s, false)] as [string, () => void]] : []),
     ["Stop", () => stop(s, true)],
@@ -962,6 +1065,9 @@ function settingsDialog() {
   const sock = h("input", { value: st.tmuxSocket, placeholder: "tmux -L socket (empty = your default server)" }) as HTMLInputElement;
   const restore = h("input", { type: "checkbox", checked: st.restoreOnLaunch }) as HTMLInputElement;
   const pgw = h("input", { value: st.parleyGw, placeholder: "Parley gateway (empty = ~/.config/parley/hook.env)" }) as HTMLInputElement;
+  const wmin = h("input", { type: "number", value: String(st.watchMinSec) }) as HTMLInputElement;
+  const wmax = h("input", { type: "number", value: String(st.watchMaxPerHour) }) as HTMLInputElement;
+  const wprompt = h("textarea", { rows: 3 }, [st.watchPrompt]) as HTMLTextAreaElement;
   const ptok = h("input", { value: st.parleyToken, type: "password", placeholder: "box token (empty = hook.env)" }) as HTMLInputElement;
   const stagger = h("input", { type: "number", value: String(st.staggerMs) }) as HTMLInputElement;
   const font = h("input", { type: "number", value: String(st.fontSize) }) as HTMLInputElement;
@@ -971,7 +1077,8 @@ function settingsDialog() {
   const row = (l: string, el: HTMLElement) => h("label", { class: "fr" }, [h("span", {}, [l]), el]);
   modal("Settings", [
     row("Backend", be), row("tmux socket", sock), row("Restore on launch", restore), row("Stagger (ms)", stagger),
-    row("Parley gateway", pgw), row("Parley token", ptok), row("Font size", font),
+    row("Parley gateway", pgw), row("Parley token", ptok),
+    row("Watch: min interval (s)", wmin), row("Watch: max nudges / hour", wmax), row("Watch prompt", wprompt), row("Font size", font),
     row("Scrollback lines", sb), row("Auto-hibernate idle (min)", hib),
     h("p", { class: "hint" }, ["Agent profiles & command bar (placeholders: {sid} {name} {agent} {cwd} · {input} {room} {group})"]), json,
   ], () => {
@@ -983,7 +1090,8 @@ function settingsDialog() {
       toast(`invalid JSON: ${e}`);
       return false;
     }
-    Object.assign(st, { backend: be.value, tmuxSocket: sock.value.trim(), restoreOnLaunch: restore.checked, parleyGw: pgw.value.trim(), parleyToken: ptok.value.trim(), staggerMs: +stagger.value || 400, fontSize: +font.value || 13,
+    Object.assign(st, { backend: be.value, tmuxSocket: sock.value.trim(), restoreOnLaunch: restore.checked, parleyGw: pgw.value.trim(), parleyToken: ptok.value.trim(),
+      watchMinSec: Math.max(15, +wmin.value || 60), watchMaxPerHour: Math.max(1, +wmax.value || 12), watchPrompt: wprompt.value.trim() || st.watchPrompt, staggerMs: +stagger.value || 400, fontSize: +font.value || 13,
       scrollback: Math.max(100, +sb.value || 1500), autoHibernateMin: Math.max(0, +hib.value || 0) });
     for (const rt of RT.values()) if (rt.term) (rt.term.options.fontSize = st.fontSize), (rt.term.options.scrollback = st.scrollback);
     save();

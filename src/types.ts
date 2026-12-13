@@ -47,11 +47,21 @@ export interface Session {
   order: number;
   /** stopped to save memory; Restore all leaves it asleep, ▶ wakes it (resume) */
   hibernated?: boolean;
+  /** "watch rooms": Tyotor nudges the agent when its rooms get new messages while it's idle */
+  watch?: Watch;
   /** per-session backend override (e.g. moved under tmux for remote access) */
   backend?: "tmux" | "pty";
 }
 
 /** `room:<conv>` = every deck agent that is a member of that Parley room */
+export interface Watch {
+  on: boolean;
+  /** rooms to watch; empty = every room the agent is actually in */
+  rooms: string[];
+  /** override of settings.watchPrompt */
+  prompt?: string;
+}
+
 export type Target = "focused" | "selected" | "group" | "workspace" | "all" | `room:${string}`;
 
 export interface ToolButton {
@@ -61,7 +71,7 @@ export interface ToolButton {
   ask?: string;
   submit: boolean;
   /** special actions instead of typing */
-  action?: "join-intended" | "interrupt";
+  action?: "join-intended" | "interrupt" | "watch-on" | "watch-off";
   target?: Target;
 }
 
@@ -76,6 +86,12 @@ export interface Settings {
   /** Parley gateway + box token; empty = read ~/.config/parley/hook.env */
   parleyGw: string;
   parleyToken: string;
+  /** typed into an idle agent when a watched room has unread; {rooms} {name} {agent} */
+  watchPrompt: string;
+  /** minimum seconds between two nudges to the same agent (doubles while unread isn't consumed) */
+  watchMinSec: number;
+  /** loop guard: max nudges per agent per hour, then watching pauses for that agent */
+  watchMaxPerHour: number;
   fontSize: number;
   fontFamily: string;
   /** xterm lines per pane; keep small — tmux / agent resume hold the real history */

@@ -350,8 +350,9 @@ pub fn console() {
                 ("\x1b[2m○\x1b[0m", "stop".into())
             };
             let rooms: Vec<String> = s["rooms"].as_array().into_iter().flatten().filter_map(|r| r.as_str().map(|r| format!("#{r}"))).collect();
+            let eye = if s["watch"]["on"] == json!(true) { "👁" } else { " " };
             o += &format!(
-                "{:>3} {sym} {:<22.22} {:<5} {:>5} {}\n",
+                "{:>3} {sym}{eye}{:<22.22} {:<5} {:>5} {}\n",
                 n + 1,
                 str_(s, "name"),
                 st_txt,
@@ -360,7 +361,7 @@ pub fn console() {
             );
         }
         o += "\x1b[2m● tmux  ◐ GUI-only (n = move under tmux)  ○ stopped\x1b[0m\n";
-        o += "\x1b[2mn attach · rn restart · hn sleep · wn wake · sn <text> send · R restore all · q detach\x1b[0m\n";
+        o += "\x1b[2mn attach · rn restart · hn sleep · wn wake · vn watch on/off · sn <text> send · R restore all · q detach\x1b[0m\n";
         if !msg.is_empty() {
             o += &format!("\x1b[33m{msg}\x1b[0m\n");
             msg.clear();
@@ -422,6 +423,8 @@ pub fn console() {
                     Err("not running".into())
                 }
             }
+            'v' if gui => ctl::request(json!({"cmd": "watch", "id": id})).map(|_| "watch toggled".into()),
+            'v' => Err("watching runs in the GUI (it needs to see idle/busy and type safely)".into()),
             'r' | 'h' | 'w' if gui => {
                 let cmd = match verb { 'r' => "restart", 'h' => "hibernate", _ => "wake" };
                 ctl::request(json!({"cmd": cmd, "id": id})).map(|_| format!("{cmd}: asked GUI"))

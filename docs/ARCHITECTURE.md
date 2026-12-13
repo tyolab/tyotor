@@ -39,13 +39,66 @@ backend=tmux:  pane pty → tmux attach  ⇢  tmux server → session ad-<name> 
   `@tyotor_id`. If `ad-<name>` already exists on launch, we **reattach** (mode `reattach`) instead of
   starting a second agent.
 
+## 2b. tmux backend — trade-offs and mitigations
+
+Default, on a dedicated server `tmux -L tyotor -f ~/.config/tyotor/tmux.conf` (generated, rewritten on
+start; user additions go in `tmux.local.conf`). Agent sessions are named after the agent, so
+`tmux -L tyotor ls` reads like the roster.
+
+| Downside | Mitigation |
+|---|---|
+| User's `~/.tmux.conf` / prefix (Ctrl+B) would eat agent keys (Claude uses Ctrl+B) | own server + own config, `prefix None` |
+| Escape sequences pass through one more layer (truecolor, extended keys like Shift+Enter, OSC 52 clipboard, OSC 8 links, focus, sync output) | `terminal-features …:RGB:extkeys:hyperlinks:clipboard:sync:focus`, `extended-keys on`, `allow-passthrough`, `escape-time 0`; tmux ≥ 3.4 recommended |
+| Scrollback/selection belong to tmux (wheel → copy-mode, drag selects in tmux) | `mouse on`; Shift+drag for native xterm selection; `set-clipboard on` (TODO: `@xterm/addon-clipboard` for OSC 52) |
+| Agents outlive the GUI, so forgotten agents keep eating RAM | RSS shown everywhere, 💤 hibernate, auto-hibernate, "Stop" vs "Detach view" |
+| Two clients (desk + phone) with different sizes | `window-size latest` |
+| Not available on Windows | pty backend stays available |
+| One more process, slight latency | negligible next to Node agents |
+
+## 2c. Remote control: supervisor console, headless mode, ctl socket
+
+```
+tmux -L tyotor
+ ├─ supervisor   : sh -c 'while :; do tyotor console; sleep 1; done'   (status line on)
+ ├─ trader-asx   : $SHELL -lic "claude --resume … -n trader-asx; exec $SHELL -l"
+ └─ …
+ssh work3 -t tyotor remote  → attach supervisor → "3⏎" → switch-client to agent → F12/Alt+0 back
+```
+
+- `pty::plan()` + `pty::tmux_create()` are shared by the GUI (create detached, then attach a pty client)
+  and by headless mode (`restore`, console). One code path builds every command line.
+- **ctl socket** `$XDG_RUNTIME_DIR/tyotor-$USER.sock` (0600, one JSON line each way). While the GUI
+  runs it owns `state.json`, so the console delegates `to-tmux / restart / hibernate / wake / send / watch /
+  restore` to it (the GUI receives them as `ctl` events). Without the GUI, the console acts and writes
+  state itself.
+- "Move under tmux": the GUI stops the pty agent, sets `session.backend = "tmux"` and starts it again
+  (resume). The console waits for `has-session`, then switches in.
+- Status in the console comes from scanning agent processes for the `TYOTOR_SESSION` env we inject,
+  so it covers both backends.
+
+## 2d. Parley integration (read-only + watch)
+
+- Credentials: Settings, or `~/.config/parley/hook.env` (`PARLEY_GW`, `PARLEY_TOKEN`; box token).
+- Every 30 s (15 s while anything is watched): `GET /rooms-all` + `GET /rooms` per handle
+  (`X-Parley-Agent`). Read-only for cursors (confirmed by the maintainer). Will move to the batched
+  `GET /box/rooms` once Parley ships it (+ `GET /whoami` identity self-check).
+- UI: room chips per pane (joined / ⚠ missing / extra, unread counts, stable per-room colour), a Rooms
+  sidebar view, and a `→ #room` command-bar target.
+- **Watch** (`watchTick`): for each watching, running agent → unread in watched rooms → idle? human not
+  typing for 20 s? past `watchMinSec · 2^backoff`? under `watchMaxPerHour`? → type `watchPrompt`.
+  Backoff rises while unread messages stay unread; the loop guard pauses the watch and flags the 👁. Planned: tyomq
+  per-room nudge subscription for push, keeping polling as the reconcile step.
+- Identity (in negotiation): Parley real id `<box>-agent-<slug>` + per-pane badge `#N` + lease. Tyotor
+  will check in at launch (name + job, Tyotor authoritative) and export the returned handle.
+
 ## 3. Data model (`~/.config/tyotor/state.json`)
 
 ```ts
 AppState {
   workspaces: [{ id, name, layout: LNode }]           // tab = Terminator tab
   sessions:   [{ id, name, agent?, profile, workspaceId, group, cwd, args[],
-                 sessionId?, launchedBefore, tmuxName?, job?, rooms[], autostart, hibernated? }]
+                 sessionId?, launchedBefore, tmuxName?, job?, rooms[] /*intended*/, autostart, hibernated?,
+                 backend? /*per-session override*/, watch?: {on, rooms[], prompt?} }]
   profiles:   [{ id, command, args[], newArgs[], resumeArgs[], resumeLastArgs[] }]
   toolbar:    [{ label, text, ask?, submit, action?, target? }]
   settings:   { backend, tmuxSocket, restoreOnLaunch, staggerMs, scrollback, autoHibernateMin, … }
@@ -137,6 +190,10 @@ of an inactive tab entirely and re-attach on focus (tmux redraws). That's a much
 
 ## 9. Status & next steps
 
+Done since: rename to Tyotor; isolated tmux server; Parley room associations; watch rooms;
+supervisor console, headless `restore`/`remote`/`attach`, ctl socket; memory work (lazy terminals,
+hibernate, RSS). Headless path tested end to end with a throwaway state and socket.
+
 Done (MVP): Rust core (pty, tmux backend, discovery, import, CLI `list`/`attach`/`import`), 7 unit
 tests; TS UI (tabs, split tree, sidebar, command bar, broadcast, keybindings, dialogs, hibernate);
 both `cargo build` and `tsc` are clean.
@@ -156,7 +213,10 @@ Next:
 ```
 src-tauri/src/lib.rs       commands, state load/save, watcher thread, CLI
 src-tauri/src/pty.rs       spawn/write/resize/kill, profiles → command line, tmux backend
-src-tauri/src/discover.rs  /proc scan, Claude pid files, transcript fds, import, RSS
+src-tauri/src/discover.rs  /proc scan, Claude pid files, transcript fds, import, RSS, TYOTOR_SESSION map
+src-tauri/src/headless.rs  restore / console / remote / attach without the GUI
+src-tauri/src/ctl.rs       local control socket (console → GUI)
+src-tauri/src/parley.rs    read-only Parley rooms snapshot
 src/main.ts                app state, panes, restore, status, sidebar, tabs, toolbar, dialogs, keys
 src/layout.ts              split tree model + renderer with draggable dividers
 src/defaults.ts            default profiles, toolbar, settings, migrate()

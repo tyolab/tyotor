@@ -1,6 +1,6 @@
 # Tyotor — Requirements
 
-> Working name. Status: draft for review. Owner: Eric (tyolab). Will be open-sourced (MIT).
+> Name: **Tyotor** (TYO + Terminator). Repo: https://github.com/tyolab/tyotor. Status: draft for review. Owner: Eric (tyolab). Will be open-sourced (MIT).
 
 ## 1. Problem
 
@@ -42,9 +42,13 @@ A Terminator-class terminal built for fleets of named agents: **a better Termina
 - R2.3 Renaming updates the tmux session name and says when a restart is needed for the agent to pick
   up the new handle.
 - R2.4 Optional **job** (role brief), sent **only** when an agent has to start a *new* conversation
-  (a resumed agent already knows its job).
-- R2.5 Optional **rooms** per agent: joined on fresh start, optionally re-joined on every resume, and
-  on demand from the command bar.
+  (a resumed agent already knows its job). **Jobs live in Tyotor, and Tyotor overrides Parley**: Parley
+  may mirror name and job for display, but Tyotor's values are authoritative (decided 2026-12-13).
+- R2.5 **Intended rooms** per agent, kept in Tyotor. Tyotor **never auto-joins**; joining is the agent's
+  call or Parley's (decided). There's a manual "Join intended rooms" action.
+- R2.6 (pending, with the Parley maintainer) identity is assigned by Parley: at launch Tyotor checks in
+  with the real id + name + job and exports the negotiated handle. Handles must be the box or
+  `<box>-…`, validated before launch (otherwise Parley silently downgrades them to the box id).
 
 ### G3. Agent-agnostic (must)
 - R3.1 Not Claude-specific. Claude Code, Codex, Gemini CLI, opencode, Kimi, pi and aider ship as
@@ -52,13 +56,29 @@ A Terminator-class terminal built for fleets of named agents: **a better Termina
   without code changes.
 - R3.2 Plain shells are first-class panes too (restored with their cwd).
 
-### G4. tmux support (must)
+### G4. tmux support (must) — default backend (decided)
+- R4.0 Runs on Tyotor's **own tmux server** (`-L tyotor`) with its own generated config, isolated
+  from `~/.tmux.conf` (no prefix key, so Claude's Ctrl+B etc. pass through). Extra lines go in
+  `~/.config/tyotor/tmux.local.conf`.
 - R4.1 tmux backend (default): each agent lives in a named tmux session (`ad-<name>`). Closing or
   crashing the GUI doesn't kill agents. Reopening reattaches.
 - R4.2 Any agent can be reached from any terminal or over SSH: `tyotor attach <name>` or plain `tmux attach`.
 - R4.3 Existing (non-Tyotor) tmux sessions can be **adopted**/attached as panes.
 - R4.4 Optional dedicated tmux socket (`-L`); the default is the user's own server.
 - R4.5 A plain-PTY backend is still available for people who don't want tmux.
+
+### G4b. Remote control / supervisor (must)
+- R4b.1 A **supervisor** tmux session runs `tyotor console`, a numbered, phone-friendly menu: tabs →
+  agents, with status, 👁 watch, RAM and rooms. Actions: attach, restart, sleep/wake, watch, send text, restore all.
+- R4b.2 `ssh box -t tyotor remote` (e.g. from the **Reach** app) lands in the supervisor. Typing a number
+  switches into that agent; **F12 / Alt+0** returns to the console (F12 in the console detaches).
+- R4b.3 If the chosen agent isn't under tmux (pty backend, or stopped), the console gets it running
+  under tmux, **resuming the same conversation**. If the GUI is running it's asked to do this over a local
+  socket (the GUI owns state); otherwise the console does it itself.
+- R4b.4 `tyotor restore` brings every autostart agent back under tmux **without the GUI** (for a
+  login/boot hook), so agents return after a reboot even when nobody is at the desk. The GUI later
+  just reattaches.
+- R4b.5 Windows are sized to the most recently active client (phone vs desk).
 
 ### G5. Terminator parity (must) — "a better Terminator"
 - R5.1 Tabs (= workspaces) and arbitrary **split trees** (horizontal/vertical, nested) with draggable
@@ -84,6 +104,25 @@ A Terminator-class terminal built for fleets of named agents: **a better Termina
 - R7.2 Claude status comes from its own status file; other agents use output activity.
 - R7.3 "Needs attention" marker when an agent goes busy → idle while you're looking elsewhere.
 - R7.4 Per-agent and total **RSS memory** shown.
+
+### G7b. Parley room associations (must)
+- R7b.1 For every agent, show **actual** room membership (read from Parley) next to its **intended**
+  rooms, as colour-coded chips: joined (+unread) · intended-but-not-joined ⚠ · joined-but-not-intended.
+- R7b.2 A sidebar **Rooms view**: room → deck agents in it, plus the agents meant to be in it but missing.
+- R7b.3 The command bar can target **"all deck agents in #room"**.
+- R7b.4 Parley access is read-only and never moves an agent's read cursor.
+
+### G7c. Watch rooms (must)
+- R7c.1 Per agent, "👁 watch rooms": all of its rooms (following membership) or a chosen subset, with an
+  optional custom prompt.
+- R7c.2 When a watched room has unread messages and the agent is **idle** and the human hasn't typed in that
+  pane for 20 s, Tyotor types a catch-up-and-respond prompt into the agent. Busy agents are never interrupted;
+  the nudge waits until they're idle.
+- R7c.3 Safety: a minimum interval between nudges, doubling while unread messages go unread, and a **loop guard**
+  (default 12 nudges/hour) that pauses the watch so agents can't ping-pong forever.
+- R7c.4 Toggle from the pane header, the menu, the command bar (for any target, e.g. a whole room) and the console.
+- R7c.5 (planned) Driven by push (Parley's tyomq nudges) instead of polling; avoid double-waking alongside
+  Parley's own Stop-hook / `parley notify`.
 
 ### G8. Memory discipline (must)
 - R8.1 The GUI stays small: no Electron, no UI framework, no WebGL context per pane.
@@ -116,12 +155,16 @@ A Terminator-class terminal built for fleets of named agents: **a better Termina
 4. Click "Catch up" → "all": every agent catches up on Parley.
 5. Total GUI overhead stays well under the memory of a single agent.
 
-## 5. Open questions for review
-- Q1 Name: "Tyotor" is a placeholder (check for clashes before publishing).
-- Q2 Default backend: tmux (survives GUI restarts, SSH attach) or pty (simpler)? Currently tmux.
-- Q3 Should rooms be re-joined on every resume by default? Parley membership now survives a reboot,
-  so currently it's off.
-- Q4 Should broadcast typing exclude the command bar's targets, or share one "target" concept?
-- Q5 Gemini resume-by-uuid needs verifying; its `--resume` documents only `latest` / index.
-- Q6 Per-agent job/rooms: should they live in the deck, or in a project file (`.tyotor.toml`) that can
-  be committed alongside the repo?
+## 5. Decisions log
+- 2026-12-13 Name: **Tyotor**.
+- 2026-12-13 tmux is the default backend, on its own isolated server.
+- 2026-12-13 Rooms: no auto-join. Agents or Parley decide. Tyotor shows the intended-vs-actual association.
+- 2026-12-13 Gemini resume form: not a concern.
+- 2026-12-13 Jobs and intended rooms live in Tyotor. **Tyotor overrides Parley** for name and job.
+- 2026-12-13 Watch rooms is a per-session feature.
+
+## 6. Open questions
+- Q1 Parley identity handshake (checkin → negotiated handle, lease refresh, endpoint on :8890 vs :8790):
+  waiting on the Parley maintainer's spec in room `tyotor`.
+- Q2 How watch interacts with Parley's Stop-hook delivery / `parley notify` (avoid double wakes).
+- Q3 Should `tyotor restore` be installed as a systemd user unit by default?
