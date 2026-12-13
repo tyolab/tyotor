@@ -151,6 +151,10 @@ pub fn cli() -> bool {
             headless::restore();
             true
         }
+        Some("peek") => {
+            extras::peek_cli(args.get(2).map(String::as_str).unwrap_or(""));
+            true
+        }
         Some("poke") => {
             // wake command of the `parley notify` sidecar: refresh rooms now
             let _ = ctl::request(serde_json::json!({"cmd": "rooms-changed", "room": args.get(2)}));
@@ -169,7 +173,7 @@ pub fn cli() -> bool {
             true
         }
         Some("--help") | Some("-h") => {
-            println!("tyotor                   launch the GUI\ntyotor restore           start every autostart agent under tmux (no GUI; e.g. at login)\ntyotor remote            open the supervisor console (use over ssh / Reach)\ntyotor console           the console itself (numbered menu)\ntyotor notify [msg]      from an agent hook: flag this pane + desktop notification\ntyotor list           print workspace/group/name/session table\ntyotor attach <name>  attach to an agent's tmux session (ssh-friendly)\ntyotor import         print running agent sessions (JSON)\n\nstate: {}", state_path().display());
+            println!("tyotor                   launch the GUI\ntyotor restore           start every autostart agent under tmux (no GUI; e.g. at login)\ntyotor remote            open the supervisor console (use over ssh / Reach)\ntyotor console           the console itself (numbered menu)\ntyotor peek <name|sid>   what a conversation is about (title, first/last prompts)\ntyotor notify [msg]      from an agent hook: flag this pane + desktop notification\ntyotor list           print workspace/group/name/session table\ntyotor attach <name>  attach to an agent's tmux session (ssh-friendly)\ntyotor import         print running agent sessions (JSON)\n\nstate: {}", state_path().display());
             true
         }
         _ => false,
@@ -215,6 +219,7 @@ pub fn run() {
             extras::desktop_notify,
             extras::terminator_layouts,
             extras::tmux_prompt_jump,
+            extras::session_peek,
         ])
         .on_window_event(|win, ev| {
             if let tauri::WindowEvent::Destroyed = ev {

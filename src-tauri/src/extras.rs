@@ -194,3 +194,100 @@ mod tests {
         assert_eq!(l[0].items["terminal2"]["uuid"], "urn:uuid:07b6d195-c4d2-483a-8eaa-74491bf4130a");
     }
 }
+
+// ---------------------------------------------------------------- session peek
+
+#[derive(Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct Peek {
+    pub found: bool,
+    pub title: Option<String>,
+    pub first: Option<String>,
+    /// last few human prompts, oldest first
+    pub last: Vec<String>,
+    pub prompts: usize,
+    pub path: Option<String>,
+}
+
+fn content_text(c: &Value) -> String {
+    match c {
+        Value::String(s) => s.clone(),
+        Value::Array(a) => a
+            .iter()
+            .filter(|x| x["type"] == "text" || x["type"] == "input_text")
+            .filter_map(|x| x["text"].as_str())
+            .collect::<Vec<_>>()
+            .join(" "),
+        _ => String::new(),
+    }
+}
+
+fn find_file(dir: &std::path::Path, needle: &str, depth: u8) -> Option<std::path::PathBuf> {
+    for e in std::fs::read_dir(dir).ok()?.flatten() {
+        let p = e.path();
+        if p.is_file() && p.file_name()?.to_str()?.contains(needle) && p.extension()?.to_str()? == "jsonl" {
+            return Some(p);
+        }
+        if p.is_dir() && depth > 0 {
+            if let Some(f) = find_file(&p, needle, depth - 1) {
+                return Some(f);
+            }
+        }
+    }
+    None
+}
+
+/// What is this conversation about? Title + first/last human prompts, read-only from the
+/// agent's own transcript (Claude Code `~/.claude/projects`, Codex `~/.codex/sessions`).
+/// Helps name agents that were started with generic handles.
+#[tauri::command]
+pub fn session_peek(session_id: String) -> Peek {
+    let home = dirs::home_dir().unwrap_or_default();
+    let file = find_file(&home.join(".claude/projects"), &session_id, 1).or_else(|| find_file(&home.join(".codex/sessions"), &session_id, 4));
+    let Some(f) = file else { return Peek::default() };
+    let mut pk = Peek { found: true, path: Some(f.display().to_string()), ..Default::default() };
+    let Ok(txt) = std::fs::read_to_string(&f) else { return pk };
+    let mut users: Vec<String> = vec![];
+    for line in txt.lines() {
+        let Ok(d) = serde_json::from_str::<Value>(line) else { continue };
+        match d["type"].as_str() {
+            Some("summary") => pk.title = d["summary"].as_str().map(String::from).or(pk.title.take()),
+            Some("custom-title") => pk.title = d["customTitle"].as_str().map(String::from).or(pk.title.take()),
+            Some("user") if d["isMeta"] != Value::Bool(true) => users.push(content_text(&d["message"]["content"])),
+            // codex rollout: {"type":"response_item","payload":{"type":"message","role":"user","content":[…]}}
+            Some("response_item") if d["payload"]["role"] == "user" => users.push(content_text(&d["payload"]["content"])),
+            _ => {}
+        }
+    }
+    let users: Vec<String> = users
+        .into_iter()
+        .map(|u| u.split_whitespace().collect::<Vec<_>>().join(" "))
+        .filter(|u| !u.is_empty() && !u.starts_with('<') && !u.starts_with("[{") && !u.contains("continued from a previous conversation"))
+        .collect();
+    let cut = |s: &String| s.chars().take(220).collect::<String>();
+    pk.prompts = users.len();
+    pk.first = users.first().map(cut);
+    pk.last = users.iter().rev().take(3).rev().map(cut).collect();
+    pk
+}
+
+pub fn peek_cli(arg: &str) {
+    let st = crate::headless::load();
+    // accept a session id, or a deck name/handle
+    let sid = st["sessions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|s| s["name"] == json!(arg) || s["agent"] == json!(arg))
+        .and_then(|s| s["sessionId"].as_str().map(String::from))
+        .unwrap_or_else(|| arg.to_string());
+    let p = session_peek(sid.clone());
+    if !p.found {
+        println!("no transcript found for {sid}");
+        return;
+    }
+    println!("{sid}\n  title : {}\n  prompts: {}\n  first : {}", p.title.unwrap_or_default(), p.prompts, p.first.unwrap_or_default());
+    for l in p.last {
+        println!("  last  : {l}");
+    }
+}

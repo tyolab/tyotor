@@ -5,7 +5,7 @@ import { FitAddon } from "@xterm/addon-fit";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import type { AppState, Broadcast, Imported, LiveAgent, Project, RoomsSnapshot, Session, Target, TLayout, TmuxSession, ToolButton, Workspace } from "./types";
+import type { AppState, Broadcast, Imported, LiveAgent, Peek, Project, RoomsSnapshot, Session, Target, TLayout, TmuxSession, ToolButton, Workspace } from "./types";
 import * as L from "./layout";
 import { baseName, defaultState, ensureDefaultProject, groupFromHandle, migrate } from "./defaults";
 import { h, modal, ask, toast } from "./ui";
@@ -56,6 +56,14 @@ const ws = (id?: string) => S.workspaces.find((w) => w.id === id);
 const sess = (id?: string) => S.sessions.find((s) => s.id === id);
 const inWs = (wid: string) => S.sessions.filter((s) => s.workspaceId === wid).sort((a, b) => a.order - b.order);
 const handle = (s: Session) => s.agent || s.name;
+
+/** Parley real-id shape for a name: "<box>-agent-<slug>" ("Trader FX" → "work3-agent-trader-fx"). */
+function handleFor(name: string): string {
+  const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+  const box = ROOMS.box || "";
+  if (!box) return slug;
+  return slug.startsWith(`${box}-`) ? slug : `${box}-agent-${slug.replace(/^agent-/, "")}`;
+}
 
 // ---- hierarchy helpers: Workspace → Project → Group → Session
 const proj = (id?: string) => S.projects.find((p) => p.id === id);
@@ -1128,7 +1136,22 @@ function editSession(s?: Session, wsId?: string, place?: { at: string; dir: "row
     rooms: h("input", { value: cur.rooms.join(", "), placeholder: "rooms this agent belongs to, comma separated (shown vs. actual Parley membership)" }) as HTMLInputElement,
     job: h("textarea", { rows: 4, placeholder: "Role brief, sent only when this agent has to start a NEW conversation. e.g. You are the ASX trader…" }, [cur.job || ""]) as HTMLTextAreaElement,
     auto: h("input", { type: "checkbox", checked: cur.autostart }) as HTMLInputElement,
+    follow: h("input", { type: "checkbox", checked: isNew || (!!cur.agent && cur.agent === handleFor(cur.name)), title: "keep the Parley handle in step with the name" }) as HTMLInputElement,
   };
+  const syncHandle = () => { if (f.follow.checked && f.name.value.trim() && f.profile.value !== "shell") f.agent.value = handleFor(f.name.value.trim()); };
+  f.name.addEventListener("input", syncHandle);
+  f.follow.addEventListener("change", syncHandle);
+  // "what is this conversation about?" — so generic agents can be given real names
+  const peekBox = h("div", { class: "peek hint" }, [cur.sessionId ? "reading transcript…" : ""]);
+  if (cur.sessionId)
+    invoke<Peek>("session_peek", { sessionId: cur.sessionId }).then((p) => {
+      const live = RT.get(cur.id)?.live?.title;
+      peekBox.replaceChildren(...(!p.found ? ["no transcript found"] : [
+        h("div", {}, [h("b", {}, [live || p.title || "(untitled)"]), ` · ${p.prompts} prompts`]),
+        p.first ? h("div", {}, ["first: ", p.first]) : "",
+        ...p.last.map((l) => h("div", {}, ["last: ", l])),
+      ]));
+    });
   const fillProjects = (sel?: string) => f.project.replaceChildren(
     ...projectsIn(f.ws.value).map((p) => h("option", { value: p.id, selected: p.id === (sel ?? cur.projectId) }, [p.isDefault ? `${p.name} (default)` : p.name])),
     h("option", { value: "__new" }, ["＋ New project…"]));
@@ -1147,12 +1170,17 @@ function editSession(s?: Session, wsId?: string, place?: { at: string; dir: "row
   });
   const row = (l: string, el: HTMLElement) => h("label", { class: "fr" }, [h("span", {}, [l]), el]);
   modal(isNew ? "New agent" : `Edit ${cur.name}`, [
-    row("Name", f.name), row("Parley handle", f.agent), row("Agent", f.profile), row("Workspace", f.ws), row("Project", f.project), row("Group", f.group),
+    ...(cur.sessionId ? [row("Conversation", peekBox)] : []),
+    row("Name", f.name), row("Parley handle", h("span", { class: "hrow" }, [f.agent, h("label", { class: "follow", title: "handle follows name: <box>-agent-<slug>" }, [f.follow, "follows name"])])), row("Agent", f.profile), row("Workspace", f.ws), row("Project", f.project), row("Group", f.group),
     row("Directory", f.cwd), row("Args", f.args), row("Session id", f.sid), row("Rooms", f.rooms), row("Job", f.job), row("Restore on launch", f.auto),
   ], async () => {
     const name = f.name.value.trim();
     if (!name) return toast("name required"), false;
     const renamed = !isNew && name !== cur.name;
+    const oldHandle = handle(cur);
+    const newHandle = f.agent.value.trim() || name;
+    const handleChanged = !isNew && cur.profile !== "shell" && newHandle !== oldHandle;
+    if (handleChanged && !cur.legacyHandle) cur.legacyHandle = oldHandle; // first rename: remember the original
     if (!isNew && f.ws.value !== cur.workspaceId) { const from = ws(cur.workspaceId); if (from) from.layout = L.remove(from.layout, cur.id); }
     Object.assign(cur, {
       name, agent: f.agent.value.trim() || undefined, profile: f.profile.value, workspaceId: f.ws.value,
@@ -1172,7 +1200,11 @@ function editSession(s?: Session, wsId?: string, place?: { at: string; dir: "row
     ensureRuntime(cur);
     renderAll();
     if (isNew) start(cur).then(() => setFocus(cur.id));
-    else if (renamed && RT.get(cur.id)?.running) toast("renamed — restart it so the agent picks up the new name/handle");
+    else if ((renamed || handleChanged) && RT.get(cur.id)?.running) {
+      // the handle is the agent's env, so it needs a restart; resume keeps the conversation
+      if (RT.get(cur.id)?.status === "idle") restart(cur).then(() => toast(`${cur.name}: restarted as ${handle(cur)} (same conversation)`));
+      else toast(`${cur.name} is busy — restart it when idle to apply the new name/handle (↻ resumes the same conversation)`);
+    }
     return true;
   }, isNew ? "Create & start" : "Save");
 }
@@ -1192,16 +1224,24 @@ async function importDialog() {
       on: h("input", { type: "checkbox", checked: true }) as HTMLInputElement,
       name: h("input", { value: name }) as HTMLInputElement,
       ws: h("input", { value: groupFromHandle(f.agent), title: "workspace (created if new)" }) as HTMLInputElement,
+      peek: h("div", { class: "peek hint" }, [f.title || ""]) as HTMLElement,
     };
   });
+  // fill "what is it about" lines asynchronously (title + last prompt)
+  for (const r of rows)
+    if (r.f.sessionId)
+      invoke<Peek>("session_peek", { sessionId: r.f.sessionId }).then((p) => {
+        if (p.found) r.peek.textContent = `${r.f.title || p.title || ""}${p.last.length ? " — last: " + p.last[p.last.length - 1] : ""}`;
+      });
   const trows = tmux.filter((t) => !t.tyotorId && !knownTmux.has(t.name)).map((t) => ({ t, on: h("input", { type: "checkbox" }) as HTMLInputElement }));
   modal("Import running agents", [
     h("p", { class: "hint" }, ["Agents found running on this machine (e.g. in Terminator). Each becomes a deck entry that resumes the same conversation with the same name and handle. ",
       h("b", {}, ["Close the originals before restoring"]), " so two processes don't share one conversation. Workspace defaults to the handle's group (work3-agent-", h("i", {}, ["trader"]), "#2 → trader)."]),
     rows.length ? h("table", { class: "imp" }, [
       h("tr", {}, ["", "name / handle", "workspace", "agent", "session", "dir", "args"].map((x) => h("th", {}, [x]))),
-      ...rows.map((r) => h("tr", {}, [h("td", {}, [r.on]), h("td", {}, [r.name]), h("td", {}, [r.ws]), h("td", {}, [r.f.kind]),
-        h("td", { class: "mono" }, [r.f.sessionId ? r.f.sessionId.slice(0, 8) : "— (will use continue)"]), h("td", { class: "mono" }, [r.f.cwd.replace(HOME, "~")]), h("td", { class: "mono" }, [r.f.args.join(" ")])])),
+      ...rows.flatMap((r) => [h("tr", {}, [h("td", {}, [r.on]), h("td", {}, [r.name]), h("td", {}, [r.ws]), h("td", {}, [r.f.kind]),
+        h("td", { class: "mono" }, [r.f.sessionId ? r.f.sessionId.slice(0, 8) : "— (will use continue)"]), h("td", { class: "mono" }, [r.f.cwd.replace(HOME, "~")]), h("td", { class: "mono" }, [r.f.args.join(" ")])]),
+        h("tr", { class: "peekrow" }, [h("td"), h("td", { colspan: "6" }, [r.peek])])]),
     ]) : h("p", {}, ["No new running agents found."]),
     h("div", {}, [
       h("h4", {}, ["Terminator layouts (tabs & splits exactly as saved)"]),

@@ -46,6 +46,9 @@ export interface Session {
   name: string;
   /** Parley handle (PARLEY_AGENT); defaults to name */
   agent?: string;
+  /** previous Parley handle after a rename — sent once to Parley (legacy_handle) so the
+   *  new identity inherits the old one's rooms */
+  legacyHandle?: string;
   /** profile id, or "shell" / "attach" */
   profile: string;
   workspaceId: string;
@@ -157,6 +160,15 @@ export interface Imported {
   tmuxSession?: string;
   hostTerminal?: string;
   terminatorUuid?: string;
+}
+
+export interface Peek {
+  found: boolean;
+  title?: string;
+  first?: string;
+  last: string[];
+  prompts: number;
+  path?: string;
 }
 
 export interface TLayout {

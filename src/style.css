@@ -148,3 +148,10 @@ table.imp input:not([type=checkbox]) { width: 100%; padding: 3px 5px; }
 .proj-ic { color: var(--dim); font-size: 10px; }
 .proj .grp-name { padding-left: 30px; }
 .proj .row { padding-left: 18px; }
+
+.peek { font-size: 11.5px; max-height: 110px; overflow: auto; }
+.peek div { margin: 1px 0; }
+.peekrow td { border-bottom: 1px solid var(--line); padding-top: 0 !important; }
+.hrow { display: flex; flex: 1; gap: 8px; align-items: center; }
+.hrow input:first-child { flex: 1; }
+.follow { font-size: 11px; color: var(--dim); white-space: nowrap; display: flex; gap: 3px; align-items: center; }
