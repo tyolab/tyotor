@@ -30,6 +30,9 @@ npm run tauri dev          # needs Rust + webkit2gtk-4.1 dev libs on Linux
 cd src-tauri && cargo test
 ```
 
+Windows: launching `tyotor` again opens a window on the current desktop (single instance);
+`tyotor --project tyostocks` / `tyotor --workspace Trading` open or move that window here.
+
 CLI (no GUI): `tyotor list`, `tyotor restore`, `tyotor remote`, `tyotor console`, `tyotor attach <name>`, `tyotor import`.
 
 MIT licensed.

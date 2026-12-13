@@ -180,11 +180,54 @@ pub fn cli() -> bool {
     }
 }
 
+/// `tyotor [--workspace NAME | --project NAME | --new]` window request, from argv.
+fn window_request() -> serde_json::Value {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut req = serde_json::json!({"cmd": "open-window"});
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--workspace" | "-w" => req["workspace"] = serde_json::json!(it.next()),
+            "--project" | "-p" => req["project"] = serde_json::json!(it.next()),
+            "--new" => req["new"] = serde_json::json!(true),
+            _ => {}
+        }
+    }
+    // the desktop we were launched on (X11), so the window opens here
+    if let Some(d) = std::process::Command::new("xdotool")
+        .arg("get_desktop")
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()
+        .and_then(|o| String::from_utf8_lossy(&o.stdout).trim().parse::<i64>().ok())
+    {
+        req["desktop"] = serde_json::json!(d);
+    }
+    req
+}
+
+static LAUNCH_REQ: std::sync::OnceLock<serde_json::Value> = std::sync::OnceLock::new();
+
+/// The window request this process was started with (handled by the main window on boot).
+#[tauri::command]
+fn launch_request() -> serde_json::Value {
+    LAUNCH_REQ.get().cloned().unwrap_or_default()
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     if cli() {
         return;
     }
+    // Single instance: if Tyotor is already running, ask it for a window on this desktop.
+    let req = window_request();
+    if ctl::gui_running() {
+        match ctl::request(req.clone()) {
+            Ok(_) => return,
+            Err(e) => eprintln!("tyotor: running instance didn't answer ({e}); starting anyway"),
+        }
+    }
+    let _ = LAUNCH_REQ.set(req);
     let mgr = Arc::new(PtyManager::default());
     tauri::Builder::default()
         .manage(mgr.clone())
@@ -207,6 +250,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             load_state,
             save_state,
+            launch_request,
             import_running,
             home_dir,
             pty::pty_spawn,

@@ -62,6 +62,10 @@ A Terminator-class terminal built for fleets of named agents: **a better Termina
   without restarting them**: the PTY output is re-routed to the new window and buffered in between.
 - R1c.3 Each window's position, size and **virtual desktop** (X11, via xdotool) are remembered and
   restored on the next launch, so e.g. tyostocks reopens on desktop 2.
+- R1c.5 **Single instance.** Launching `tyotor` again (menu, launcher, terminal on another desktop)
+  doesn't start a second process; the running one opens a window **on the desktop it was launched
+  from**: plain → a new empty workspace window (with "Bring a project here…"); `--project NAME` /
+  `--workspace NAME` → open (or move here) that window. One process means one state and less memory.
 - R1c.4 The sidebar in every window shows the whole hierarchy; clicking an agent in another window
   brings that window forward. State changes sync between windows.
 

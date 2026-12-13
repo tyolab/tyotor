@@ -151,13 +151,13 @@ function openWindow(w: WinView) {
 }
 
 /** Give a workspace or a project its own window (agents move without restarting). */
-async function popOut(kind: "workspace" | "project", target: string) {
+async function popOut(kind: "workspace" | "project", target: string, desktop?: number) {
   S.windows = S.windows || [];
   const ex = S.windows.find((w) => w.kind === kind && w.target === target);
   if (ex) return emit("focus-window", { label: ex.label });
   if (kind === "project" && proj(target)?.isDefault && inProject(target).length === 0) return toast("project is empty");
   const label = `w-${kind}-${target}`.replace(/[^a-zA-Z0-9_-]/g, "_");
-  const entry: WinView = { label, kind, target };
+  const entry: WinView = { label, kind, target, ...(desktop != null ? { desktop } : {}) };
   if (kind === "project") {
     const p = proj(target)!;
     p.layout = L.reconcile(p.layout, inProject(p.id).map((x) => x.id));
@@ -167,6 +167,72 @@ async function popOut(kind: "workspace" | "project", target: string) {
   saveNow();
   renderAll();
   openWindow(entry);
+}
+
+// ---- second launch of `tyotor` (single instance): a window on the desktop it was launched on
+interface OpenReq { workspace?: string; project?: string; new?: boolean; desktop?: number }
+
+async function openOrMove(kind: "workspace" | "project", target: string, desktop?: number) {
+  const ex = (S.windows || []).find((w) => w.kind === kind && w.target === target);
+  if (ex) {
+    if (desktop != null && ex.desktop !== desktop) {
+      ex.desktop = desktop;
+      await invoke("win_desktop_set", { title: winTitle(ex), desktop });
+      save();
+    }
+    return void emit("focus-window", { label: ex.label });
+  }
+  await popOut(kind, target, desktop);
+}
+
+async function handleOpenWindow(r: OpenReq, firstLaunch: boolean) {
+  if (VIEW.kind !== "main") return; // the main window coordinates
+  const find = <T extends { id: string; name: string }>(xs: T[], n: string) =>
+    xs.find((x) => x.id === n) || xs.find((x) => x.name.toLowerCase() === n.toLowerCase());
+  if (r.project) {
+    const p = find(S.projects, r.project);
+    return p ? openOrMove("project", p.id, r.desktop) : toast(`no project "${r.project}"`);
+  }
+  if (r.workspace) {
+    const w = find(S.workspaces, r.workspace);
+    return w ? openOrMove("workspace", w.id, r.desktop) : toast(`no workspace "${r.workspace}"`);
+  }
+  if (firstLaunch && !r.new) return; // a plain first launch *is* the main window
+  // plain second launch: a new, empty workspace in its own window on that desktop
+  let n = (r.desktop ?? 0) + 1, name = `Desktop ${n}`;
+  while (S.workspaces.some((w) => w.name === name)) name = `Desktop ${n}-${Math.random().toString(36).slice(2, 4)}`;
+  const w: Workspace = { id: uid("ws"), name, cols: 0 };
+  S.workspaces.push(w);
+  defProject(w.id);
+  await popOut("workspace", w.id, r.desktop);
+}
+
+/** Move a whole project (and its agents) into another workspace. */
+function moveProject(p: Project, wid: string) {
+  p.workspaceId = wid;
+  for (const x of inProject(p.id)) {
+    const from = ws(x.workspaceId);
+    if (from) from.layout = L.remove(from.layout, x.id);
+    x.workspaceId = wid;
+  }
+  save();
+  renderAll();
+  adoptMine();
+}
+
+function bringProjectMenu(e: MouseEvent, wid: string) {
+  const others = S.projects.filter((p) => p.workspaceId !== wid && (!p.isDefault || inProject(p.id).length));
+  if (!others.length) return toast("no other projects");
+  menu(e, others.map((p) => [`${ws(p.workspaceId)?.name} / ${p.name} (${inProject(p.id).length})`, () =>
+    p.isDefault ? bringAgents(inProject(p.id), wid) : moveProject(p, wid)] as [string, () => void]));
+}
+
+/** default projects can't move (every workspace keeps one), so bring their agents instead */
+function bringAgents(list: Session[], wid: string) {
+  list.forEach((x) => moveTo(x, wid));
+  save();
+  renderAll();
+  adoptMine();
 }
 
 listen<{ from: string; state: AppState }>("state-sync", (ev) => {
@@ -552,6 +618,7 @@ listen<{ cmd: string; id?: string; text?: string }>("ctl", async (ev) => {
   const { cmd, id, text } = ev.payload;
   const s = sess(id);
   if (cmd === "restore") return restoreAll();
+  if (cmd === "open-window") return handleOpenWindow(ev.payload as unknown as OpenReq, false);
   if (cmd === "rooms-changed") return void (clearTimeout(pokeTimer), (pokeTimer = window.setTimeout(refreshRooms, 1500)));
   if (!s) return;
   if (!mine(s)) return; // the owning window handles it
@@ -898,11 +965,7 @@ function projectMenu(e: MouseEvent, p: Project) {
     ["Rename…", async () => { const v = await ask("Project name", "", p.name); if (v) (p.name = v.trim()), save(), renderSidebar(); }],
     ["Default directory…", async () => { const v = await ask("Default directory for new agents", "", p.cwd || HOME); if (v != null) (p.cwd = v.trim()), save(), renderSidebar(); }],
     ["Default rooms…", async () => { const v = await ask("Intended rooms for new agents (comma separated)", "", (p.rooms || []).join(", ")); if (v != null) (p.rooms = v.split(",").map((x) => x.trim()).filter(Boolean)), save(); }],
-    ...others.map((w) => [`Move project to ${w.name}`, () => {
-      p.workspaceId = w.id;
-      for (const x of inProject(p.id)) { const from = ws(x.workspaceId); if (from) from.layout = L.remove(from.layout, x.id); x.workspaceId = w.id; }
-      save(); renderAll();
-    }] as [string, () => void]),
+    ...others.map((w) => [`Move project to ${w.name}`, () => moveProject(p, w.id)] as [string, () => void]),
     ...(p.isDefault ? [] : [["Delete project (agents move to Default)", () => {
       const d = defProject(p.workspaceId);
       for (const x of inProject(p.id)) x.projectId = d.id;
@@ -1110,7 +1173,8 @@ function renderStage() {
       h("p", {}, [`${vt.name} is empty.`]),
       h("button", { onclick: () => editSession(undefined, vt.wid, undefined, VIEW.kind === "project" ? vt.key : undefined) }, ["+ Agent"]), " ",
       h("button", { onclick: () => newShell(undefined, "row", vt.wid, VIEW.kind === "project" ? vt.key : undefined) }, ["+ Shell"]), " ",
-      h("button", { onclick: () => restoreList(list) }, ["⟳ Restore"]),
+      h("button", { onclick: () => restoreList(list) }, ["⟳ Restore"]), " ",
+      h("button", { onclick: (e: MouseEvent) => bringProjectMenu(e, vt.wid), title: "move an existing project (with its agents) into this workspace" }, ["⇲ Bring a project here…"]),
     ]));
   }
   for (const [key, el] of wsEls) if (!tabs.some((t) => t.key === key)) (el.remove(), wsEls.delete(key));
@@ -1760,6 +1824,7 @@ addEventListener("resize", () => renderToolbar());
   refreshRooms();
   await adoptMine();
   if (S.settings.restoreOnLaunch) await restoreList(S.sessions);
+  handleOpenWindow(await invoke<OpenReq>("launch_request"), true);
   const first = activeTab()?.sessions[0];
   if (first) setFocus(first.id);
 })();
