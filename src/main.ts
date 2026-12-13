@@ -249,6 +249,20 @@ async function addSessionReq(r: AddReq) {
   toast(`added ${r.name} to ${p.name}`);
   if (r.start) emit("start-session", { id: s.id });
 }
+/** create a project (in its own workspace) if missing, set its folder */
+async function addProjectReq(r: { project: string; projectDir?: string; workspace?: string }) {
+  if (VIEW.kind !== "main") return;
+  let p = S.projects.find((x) => x.name.toLowerCase() === r.project.toLowerCase() && !x.isDefault);
+  if (!p) {
+    let w = S.workspaces.find((x) => x.name.toLowerCase() === (r.workspace || r.project).toLowerCase());
+    if (!w) (w = { id: uid("ws"), name: r.workspace || r.project, cols: 0 }), S.workspaces.push(w), defProject(w.id);
+    p = { id: uid("pj"), name: r.project, workspaceId: w.id, cwd: r.projectDir || "", profile: "claude", order: Date.now() };
+    S.projects.push(p);
+  } else if (r.projectDir) p.cwd = r.projectDir;
+  saveNow();
+  renderAll();
+}
+
 listen<{ id: string }>("start-session", (ev) => {
   const s = sess(ev.payload.id);
   if (s && mine(s) && !RT.get(s.id)?.running) start(s);
@@ -667,6 +681,7 @@ listen<{ cmd: string; id?: string; text?: string }>("ctl", async (ev) => {
   if (cmd === "restore") return restoreAll();
   if (cmd === "open-window") return handleOpenWindow(ev.payload as unknown as OpenReq, false);
   if (cmd === "add-session") return addSessionReq(ev.payload as unknown as AddReq);
+  if (cmd === "add-project") return addProjectReq(ev.payload as unknown as { project: string; projectDir?: string; workspace?: string });
   if (cmd === "rooms-changed") return void (clearTimeout(pokeTimer), (pokeTimer = window.setTimeout(refreshRooms, 1500)));
   if (!s) return;
   if (!mine(s)) return; // the owning window handles it

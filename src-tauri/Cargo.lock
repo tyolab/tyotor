@@ -3340,6 +3340,7 @@ dependencies = [
  "dirs 5.0.1",
  "parking_lot",
  "portable-pty",
+ "regex",
  "serde",
  "serde_json",
  "tauri",

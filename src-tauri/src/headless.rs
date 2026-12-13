@@ -591,7 +591,38 @@ pub fn add_cli(args: &[String]) {
     if !st["sessions"].is_array() {
         st["sessions"] = json!([]);
     }
-    st["sessions"].as_array_mut().unwrap().push(sess);
+    let list = st["sessions"].as_array_mut().unwrap();
+    // idempotent: the same conversation is updated, never added twice
+    match list.iter_mut().find(|s| s["sessionId"] == sess["sessionId"]) {
+        Some(existing) => {
+            for k in ["name", "agent", "profile", "workspaceId", "projectId", "group", "cwd", "args", "rooms"] {
+                existing[k] = sess[k].clone();
+            }
+        }
+        None => list.push(sess),
+    }
     save(&st);
     println!("added '{}' to project '{}' (state written; start Tyotor or `tyotor restore`)", str_(&req, "name"), pname);
+}
+
+
+/// Headless: make sure a project (with its own workspace) exists.
+pub fn ensure_project(name: &str, dir: &str) {
+    let mut st = load();
+    let exists = st["projects"].as_array().into_iter().flatten().any(|p| str_(p, "name").eq_ignore_ascii_case(name) && p["isDefault"] != json!(true));
+    if exists {
+        return;
+    }
+    let wid = format!("ws-{}", &uuid::Uuid::new_v4().to_string()[..8]);
+    let pid = format!("pj-{}", &uuid::Uuid::new_v4().to_string()[..8]);
+    for k in ["workspaces", "projects"] {
+        if !st[k].is_array() {
+            st[k] = json!([]);
+        }
+    }
+    st["workspaces"].as_array_mut().unwrap().push(json!({"id": wid, "name": name, "cols": 0}));
+    let projs = st["projects"].as_array_mut().unwrap();
+    projs.push(json!({"id": format!("{pid}-d"), "name": "Default", "workspaceId": wid, "isDefault": true, "cwd": "", "order": 0}));
+    projs.push(json!({"id": pid, "name": name, "workspaceId": wid, "cwd": dir, "profile": "claude", "order": 1}));
+    save(&st);
 }

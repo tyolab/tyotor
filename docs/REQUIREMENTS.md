@@ -181,6 +181,13 @@ A Terminator-class terminal built for fleets of named agents: **a better Termina
   session id, Parley handle, args. Each becomes a deck entry; the tab is guessed from the handle
   (`work3-agent-trader#2` → `trader`) and is editable.
 
+- R9.3 **`tyotor scan --dir D --project P`**: find agent conversations (Claude transcripts, Codex rollouts)
+  under a folder, name them (Claude `ai-title` → first prompt), infer Parley handles (exact for live
+  processes; otherwise best-first matching on evidence: handles that look like the project, minus
+  ones the session received from, weighted by @-mentions; otherwise a new badge on the project's
+  identity so it inherits its rooms), fill intended rooms from Parley. Dry run by default; `--apply`
+  creates the project (own workspace) and adds them. Idempotent.
+- R9.4 **`tyotor add`**: put one known conversation on the deck (via the running GUI, or headless).
 - R9.2 **Import a saved Terminator layout**: tabs and splits as saved, with running agents matched by
   Terminator uuid.
 

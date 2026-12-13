@@ -159,3 +159,20 @@ pub fn start_push_sidecar() -> Option<std::process::Child> {
 fn which(bin: &str) -> Option<std::path::PathBuf> {
     std::env::var_os("PATH")?.to_str()?.split(':').map(|d| std::path::Path::new(d).join(bin)).find(|p| p.is_file())
 }
+
+
+/// Blocking: every handle on this box → its rooms (GET /box/rooms). Empty if unreachable.
+pub fn box_rooms_blocking() -> (Option<String>, HashMap<String, Vec<String>>) {
+    let Some((gw, token)) = creds(None, None) else { return (None, HashMap::new()) };
+    let http = ureq::AgentBuilder::new().timeout(Duration::from_secs(4)).build();
+    let Ok(v) = get(&http, &format!("{gw}/box/rooms"), &token, "tyotor") else { return (None, HashMap::new()) };
+    let map = v["agents"]
+        .as_object()
+        .map(|m| {
+            m.iter()
+                .map(|(h, rs)| (h.clone(), rs.as_array().into_iter().flatten().filter_map(|r| r["conv"].as_str().map(String::from)).collect()))
+                .collect()
+        })
+        .unwrap_or_default();
+    (v["box"].as_str().map(String::from), map)
+}
