@@ -55,6 +55,14 @@ fn import_running() -> Vec<discover::Imported> {
     discover::import_running()
 }
 
+/// frontend debug logging (TYOTOR_DEBUG=1)
+#[tauri::command]
+fn debug_log(msg: String) {
+    if std::env::var("TYOTOR_DEBUG").is_ok() {
+        eprintln!("[ui] {msg}");
+    }
+}
+
 #[tauri::command]
 fn home_dir() -> String {
     dirs::home_dir().unwrap_or_default().display().to_string()
@@ -273,6 +281,7 @@ pub fn run() {
             extras::find_project_dir,
             import_running,
             home_dir,
+            debug_log,
             pty::pty_spawn,
             pty::pty_write,
             pty::pty_resize,

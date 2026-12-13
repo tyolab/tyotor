@@ -185,3 +185,11 @@ body.tabview #stabs { display: flex; align-items: stretch; }
 .caret:hover { color: var(--fg); }
 .grp-name .caret { margin-right: 2px; }
 .viewtoggle .scope { flex: 1.3; font-size: 11px; }
+
+/* drag & drop */
+.dropok { outline: 2px dashed var(--accent); outline-offset: -2px; border-radius: 4px; }
+#sidebar [draggable="true"] { cursor: grab; }
+.tab[draggable="true"], .stab[draggable="true"] { cursor: grab; }
+/* WebKit(GTK) starts a text selection instead of a drag unless told otherwise */
+[draggable="true"] { -webkit-user-drag: element; -webkit-user-select: none; user-select: none; }
+#sidebar, #tabs, #stabs { -webkit-user-select: none; }

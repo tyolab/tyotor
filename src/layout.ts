@@ -176,3 +176,11 @@ export function render(host: HTMLElement, n: LNode | undefined, paneOf: (sid: st
   };
   host.replaceChildren(...(n ? [build(n)] : []));
 }
+
+/** Keep the tree's shape but put the leaves in a new order (tab reordering). */
+export function permute(n: LNode | undefined, order: string[]): LNode | undefined {
+  if (!n) return n;
+  let i = 0;
+  const go = (x: LNode): LNode => (x.t === "leaf" ? { t: "leaf", sid: order[i++] ?? x.sid } : { ...x, kids: x.kids.map(go) });
+  return go(n);
+}

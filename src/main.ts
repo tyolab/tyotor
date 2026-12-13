@@ -344,7 +344,8 @@ function ensureRuntime(s: Session): Runtime {
   if (rt) return rt;
   const body = h("div", { class: "pane-body" });
   const head = h("header", { class: "pane-head", draggable: "true" });
-  head.addEventListener("dragstart", (e) => e.dataTransfer!.setData("text/tyotor", s.id));
+  head.addEventListener("dragstart", (e) => ((dragType = DT.s), e.dataTransfer!.setData("text/tyotor", s.id)));
+  head.addEventListener("dragend", endDrag);
   const pane = h("section", { class: "pane", "data-id": s.id }, [head, body]);
   pane.addEventListener("mousedown", () => setFocus(s.id), true);
   pane.addEventListener("dragover", (e) => e.dataTransfer!.types.includes("text/tyotor") && (e.preventDefault(), pane.classList.add("drop")));
@@ -954,6 +955,115 @@ function dot(id: string) {
   return h("span", { class: `dot ${st} ${rt?.attention ? "attention" : ""}`, title: st + (rt?.mode ? ` (${rt.mode})` : "") });
 }
 
+// ---- drag & drop: reorder workspaces/projects/sessions, move projects & sessions around
+const DT = { s: "text/tyotor", p: "text/tyotor-proj", w: "text/tyotor-ws" } as const;
+let dragType = ""; // dataTransfer types are visible during dragover, values only on drop
+
+function dragSrc(el: HTMLElement, type: string, id: string) {
+  el.setAttribute("draggable", "true");
+  el.addEventListener("dragstart", (e) => {
+    e.stopPropagation();
+    invoke("debug_log", { msg: `dragstart ${type} ${id}` });
+    dragType = type;
+    e.dataTransfer!.setData(type, id);
+    e.dataTransfer!.effectAllowed = "move";
+  });
+  el.addEventListener("dragend", endDrag);
+}
+/** Re-rendering replaces the dragged element and cancels the drag, so status updates
+ *  are held while dragging and flushed once at the end. */
+let renderHeld = false;
+function endDrag() {
+  dragType = "";
+  if (renderHeld) (renderHeld = false), renderSidebar(), renderHeads();
+}
+document.addEventListener("dragend", () => dragType && endDrag(), true);
+document.addEventListener("drop", () => setTimeout(() => dragType && endDrag(), 0), true);
+function dropOn(el: HTMLElement, types: string[], fn: (type: string, id: string) => void) {
+  el.addEventListener("dragover", (e) => {
+    const t = types.find((x) => e.dataTransfer!.types.includes(x));
+    if (!t) return;
+    e.preventDefault();
+    e.stopPropagation();
+    el.classList.add("dropok");
+  });
+  el.addEventListener("dragleave", () => el.classList.remove("dropok"));
+  el.addEventListener("drop", (e) => {
+    el.classList.remove("dropok");
+    invoke("debug_log", { msg: `drop on ${el.className} types=${[...e.dataTransfer!.types].join(",")}` });
+    const t = types.find((x) => e.dataTransfer!.types.includes(x));
+    if (!t) return;
+    e.preventDefault();
+    e.stopPropagation();
+    fn(t, e.dataTransfer!.getData(t));
+  });
+}
+
+/** Move a session into project/group (any workspace), optionally just before another session. */
+function placeSession(s: Session, pid: string, group: string, before?: Session) {
+  const p = proj(pid);
+  if (!p || s.id === before?.id) return;
+  if (s.workspaceId !== p.workspaceId) moveTo(s, p.workspaceId, before?.id, p.id);
+  s.projectId = p.id;
+  s.group = group;
+  const peers = inProject(p.id).filter((x) => (x.group || "") === group && x.id !== s.id);
+  const at = before ? peers.findIndex((x) => x.id === before.id) : peers.length;
+  peers.splice(at < 0 ? peers.length : at, 0, s);
+  peers.forEach((x, i) => (x.order = i));
+  // keep the split tree's leaf order in step (matters for tab view)
+  const hh = host(s);
+  if (hh?.layout && before && L.leaves(hh.layout).includes(before.id)) {
+    const order = L.leaves(hh.layout).filter((x) => x !== s.id);
+    order.splice(order.indexOf(before.id), 0, s.id);
+    hh.layout = L.permute(hh.layout, order);
+  }
+  save();
+  renderAll();
+  adoptMine();
+}
+
+function reorderWorkspace(id: string, beforeId: string) {
+  if (id === beforeId) return;
+  const w = ws(id);
+  if (!w) return;
+  S.workspaces = S.workspaces.filter((x) => x.id !== id);
+  S.workspaces.splice(Math.max(0, S.workspaces.findIndex((x) => x.id === beforeId)), 0, w);
+  save();
+  renderAll();
+}
+
+function reorderProject(id: string, beforeId: string) {
+  const p = proj(id), b = proj(beforeId);
+  if (!p || !b || p.id === b.id || b.isDefault) return;
+  if (p.workspaceId !== b.workspaceId) return moveProject(p, b.workspaceId);
+  const list = projectsIn(p.workspaceId).filter((x) => !x.isDefault && x.id !== p.id);
+  list.splice(list.indexOf(b), 0, p);
+  list.forEach((x, i) => (x.order = i + 1));
+  save();
+  renderSidebar();
+}
+
+/** session tab reorder: same tree shape, leaves permuted */
+function reorderTab(id: string, beforeId: string) {
+  const s = sess(id), b = sess(beforeId);
+  if (!s || !b || s.id === b.id) return;
+  const hh = host(b);
+  if (!hh?.layout) return;
+  if (host(s) !== hh) return placeSession(s, b.projectId, b.group || "", b);
+  const order = L.leaves(hh.layout).filter((x) => x !== s.id);
+  order.splice(order.indexOf(b.id), 0, s.id);
+  hh.layout = L.permute(hh.layout, order);
+  save();
+  renderAll();
+}
+
+async function moveToGroupDialog(s: Session) {
+  const groups = [...new Set(inProject(s.projectId).map((x) => x.group).filter(Boolean))];
+  const g = await ask(`Group for ${s.name}`, groups.length ? `existing: ${groups.join(", ")} · empty = no group` : "empty = no group", s.group || "");
+  if (g == null) return;
+  placeSession(s, s.projectId, g.trim());
+}
+
 // ---- sidebar folding + scope (per window, UI-only → localStorage keyed by window label)
 const uiKey = (k: string) => `tyotor.${LABEL}.${k}`;
 const foldSet = new Set<string>(JSON.parse(localStorage.getItem(uiKey("folds")) || "[]"));
@@ -987,6 +1097,7 @@ function projectHere(p: Project): boolean {
 }
 
 function renderSidebar() {
+  if (dragType) return void (renderHeld = true);
   renderTabs();
   sidebar.replaceChildren(
     h("div", { class: "brand" }, ["Tyotor ", h("span", { id: "memtotal", class: "mem", title: "resident memory of all running agents" })]),
@@ -1003,13 +1114,20 @@ function renderSidebar() {
       const list = inWs(w.id).filter((x) => projs.some((p) => p.id === x.projectId));
       const running = list.filter((s) => RT.get(s.id)?.running).length;
       const wFold = folded(`w:${w.id}`);
-      return h("div", { class: `ws ${w.id === S.activeWorkspace ? "active" : ""}` }, [
-        h("div", { class: "ws-head", onclick: () => activate(w.id), ondblclick: () => renameWorkspace(w), oncontextmenu: (e: MouseEvent) => wsMenu(e, w) }, [
+      const wHead = h("div", { class: "ws-head", onclick: () => activate(w.id), ondblclick: () => renameWorkspace(w), oncontextmenu: (e: MouseEvent) => wsMenu(e, w) }, [
           caret(`w:${w.id}`),
           h("span", { class: "ws-key" }, [wi < 9 ? `${wi + 1}` : ""]),
           h("span", { class: "ws-name" }, [w.name]),
           h("span", { class: "ws-count" }, [`${running}/${list.length}`]),
-        ]),
+        ]);
+      dragSrc(wHead, DT.w, w.id);
+      dropOn(wHead, [DT.w, DT.p, DT.s], (t, id) => {
+        if (t === DT.w) reorderWorkspace(id, w.id);
+        else if (t === DT.p) { const p = proj(id); if (p && p.workspaceId !== w.id) moveProject(p, w.id); }
+        else { const x = sess(id); if (x) placeSession(x, defProject(w.id).id, ""); }
+      });
+      return h("div", { class: `ws ${w.id === S.activeWorkspace ? "active" : ""}` }, [
+        wHead,
         ...(wFold ? [] : projs.flatMap((p, _pi, all) => {
           const ps = inProject(p.id);
           // a workspace with only its default project shows groups directly (no extra level)
@@ -1019,15 +1137,11 @@ function renderSidebar() {
           const prun = ps.filter((x) => RT.get(x.id)?.running).length;
           const pFold = showHead && folded(`p:${p.id}`);
           return [h("div", { class: "proj" }, [
-            showHead ? h("div", { class: "proj-head", title: `${p.cwd || "(no default dir)"}\nclick: select project · right-click: menu`,
-              onclick: () => (ps.forEach((x) => selected.add(x.id)), renderSidebar()), oncontextmenu: (e: MouseEvent) => projectMenu(e, p) }, [
-              caret(`p:${p.id}`), h("span", { class: "ws-name" }, [p.name]),
-              h("span", { class: "ws-count" }, [`${prun}/${ps.length}`]),
-            ]) : "",
+            showHead ? projHead(p, ps, prun) : "",
             ...(pFold ? [] : groups.map((g) => {
               const gk = `g:${p.id}:${g}`;
               return h("div", { class: "grp" }, [
-                g ? h("div", { class: "grp-name", onclick: () => (ps.filter((x) => x.group === g).forEach((x) => selected.add(x.id)), renderSidebar()), title: "click: select whole group" }, [caret(gk), g]) : "",
+                g ? grpHead(p, g, gk, ps) : "",
                 ...(g && folded(gk) ? [] : ps.filter((x) => (x.group || "") === g).map((s) => sessionRow(s))),
               ]);
             })),
@@ -1041,7 +1155,34 @@ function renderSidebar() {
   else sidebar.insertBefore(viewToggle(), sidebar.children[2]);
 }
 
+function projHead(p: Project, ps: Session[], prun: number) {
+  const el = h("div", { class: "proj-head", title: `${p.cwd || "(no default dir)"}\nclick: select project · drag: move/reorder · right-click: menu`,
+    onclick: () => (ps.forEach((x) => selected.add(x.id)), renderSidebar()), oncontextmenu: (e: MouseEvent) => projectMenu(e, p) }, [
+    caret(`p:${p.id}`), h("span", { class: "ws-name" }, [p.name]),
+    h("span", { class: "ws-count" }, [`${prun}/${ps.length}`]),
+  ]);
+  if (!p.isDefault) dragSrc(el, DT.p, p.id);
+  dropOn(el, [DT.p, DT.s], (t, id) => {
+    if (t === DT.p) reorderProject(id, p.id);
+    else { const x = sess(id); if (x) placeSession(x, p.id, ""); }
+  });
+  return el;
+}
+
+function grpHead(p: Project, g: string, gk: string, ps: Session[]) {
+  const el = h("div", { class: "grp-name", onclick: () => (ps.filter((x) => x.group === g).forEach((x) => selected.add(x.id)), renderSidebar()), title: "click: select whole group · drop an agent here to move it into this group" }, [caret(gk), g]);
+  dropOn(el, [DT.s], (_t, id) => { const x = sess(id); if (x) placeSession(x, p.id, g); });
+  return el;
+}
+
 function sessionRow(s: Session): HTMLElement {
+  const el = sessionRowEl(s);
+  dragSrc(el, DT.s, s.id);
+  dropOn(el, [DT.s], (_t, id) => { const x = sess(id); if (x) placeSession(x, s.projectId, s.group || "", s); });
+  return el;
+}
+
+function sessionRowEl(s: Session): HTMLElement {
   return (
               h("div", { class: `row ${s.id === focusedId ? "focused" : ""} ${mine(s) ? "" : "elsewhere"}`, title: mine(s) ? "" : "in another window — click to go there", onclick: () => setFocus(s.id), oncontextmenu: (e: MouseEvent) => sessMenu(e, s) }, [
                 h("input", { type: "checkbox", checked: selected.has(s.id), onclick: (e: Event) => { e.stopPropagation(); (e.target as HTMLInputElement).checked ? selected.add(s.id) : selected.delete(s.id); } }),
@@ -1180,6 +1321,8 @@ function renderSessionTabs() {
         onclick: () => setFocus(id), oncontextmenu: (e: MouseEvent) => sessMenu(e, s),
         onauxclick: (e: MouseEvent) => e.button === 1 && s.profile === "shell" && closePane(s),
       }, [dot(id), h("span", { class: "stab-n" }, [s.hibernated ? `💤 ${s.name}` : s.name]), s.watch?.on ? h("span", { class: "eye-s" }, ["👁"]) : ""]);
+      dragSrc(t, DT.s, id);
+      dropOn(t, [DT.s], (_ty, from) => reorderTab(from, id));
       return t;
     }),
     h("button", { class: "tab-add", title: "new agent (Ctrl+Shift+A)", onclick: () => editSession(undefined, vt!.wid, undefined, VIEW.kind === "project" ? vt!.key : undefined) }, ["+"]),
@@ -1221,11 +1364,15 @@ function renderTabs() {
         oncontextmenu: (e: MouseEvent) => (vt.w ? wsMenu(e, vt.w) : projectMenu(e, proj(vt.key)!)),
         title: `Ctrl+Alt+${i + 1}`,
       }, [vt.name, h("span", { class: "tab-n" }, [busy ? `${busy}⚡/${list.length}` : `${list.length}`])]);
-      t.addEventListener("dragover", (e) => e.preventDefault());
-      t.addEventListener("drop", (e) => {
-        const x = sess(e.dataTransfer!.getData("text/tyotor"));
-        if (x && vt.w && x.workspaceId !== vt.w.id) (moveTo(x, vt.w.id), save(), renderAll());
-      });
+      if (vt.w) {
+        const w = vt.w;
+        dragSrc(t, DT.w, w.id);
+        dropOn(t, [DT.w, DT.p, DT.s], (ty, id) => {
+          if (ty === DT.w) reorderWorkspace(id, w.id);
+          else if (ty === DT.p) { const p = proj(id); if (p && p.workspaceId !== w.id) moveProject(p, w.id); }
+          else { const x = sess(id); if (x && x.workspaceId !== w.id) placeSession(x, defProject(w.id).id, ""); }
+        });
+      }
       return t;
     }),
     VIEW.kind === "main" ? h("button", { class: "tab-add", title: "new tab (Ctrl+Shift+T)", onclick: addWorkspace }, ["+"]) : "",
@@ -1344,6 +1491,7 @@ function focusDir(dx: number, dy: number) {
 }
 
 function renderHeads() {
+  if (dragType) return void (renderHeld = true);
   for (const [id, rt] of RT) {
     const s = sess(id);
     if (!s) continue;
@@ -1481,6 +1629,7 @@ function sessMenu(e: MouseEvent, s: Session) {
     ["Split ⇢ shell (Ctrl+Shift+E)", () => newShell(s.id, "row")],
     ["Split ⇢ new agent…", () => editSession(undefined, s.workspaceId, { at: s.id, dir: "row" })],
     ["-", () => {}],
+    ["Move to group…", () => moveToGroupDialog(s)],
     ...projectsIn(s.workspaceId).filter((p) => p.id !== s.projectId).map((p) => [`Move to project ${p.name}`, () => { s.projectId = p.id; save(); renderSidebar(); }] as [string, () => void]),
     ...S.workspaces.filter((w) => w.id !== s.workspaceId).map((w) => [`Move to tab ${w.name}`, () => { moveTo(s, w.id); save(); renderAll(); }] as [string, () => void]),
     ["Copy session id", () => navigator.clipboard.writeText(s.sessionId || "")],
