@@ -149,6 +149,11 @@ pub fn cli() -> bool {
             headless::restore();
             true
         }
+        Some("poke") => {
+            // wake command of the `parley notify` sidecar: refresh rooms now
+            let _ = ctl::request(serde_json::json!({"cmd": "rooms-changed", "room": args.get(2)}));
+            true
+        }
         Some("notify") => {
             extras::notify_cli(args.get(2..).unwrap_or(&[]));
             true
@@ -180,6 +185,10 @@ pub fn run() {
         .setup(move |app| {
             spawn_watcher(app.handle().clone(), mgr.clone());
             ctl::serve(app.handle().clone());
+            // live Parley pushes (best-effort); killed when the window closes
+            if let Some(child) = parley::start_push_sidecar() {
+                app.manage(parking_lot::Mutex::new(Some(child)));
+            }
             // the supervisor console session, so remote access is always one `tyotor remote` away
             let st = headless::load();
             if st["settings"]["backend"].as_str().unwrap_or("tmux") == "tmux" {
@@ -211,6 +220,11 @@ pub fn run() {
                 // pty-backed agents die with us (transcripts are on disk, resume restores them);
                 // tmux-backed agents keep running — only our attached clients go away.
                 mgr.ptys.lock().clear();
+                if let Some(m) = win.try_state::<parking_lot::Mutex<Option<std::process::Child>>>() {
+                    if let Some(mut c) = m.lock().take() {
+                        let _ = c.kill();
+                    }
+                }
             }
         })
         .run(tauri::generate_context!())

@@ -180,6 +180,12 @@ async function start(s: Session, opts: { fresh?: boolean } = {}) {
   const profile = S.profiles.find((p) => p.id === s.profile);
   const kind = s.profile === "shell" ? "shell" : s.profile === "attach" ? "attach" : "agent";
   if (kind === "agent" && !profile) return toast(`${s.name}: unknown profile "${s.profile}"`);
+  // Parley anti-spoof: a handle outside the box namespace is silently downgraded to the box id.
+  const bx = ROOMS.box;
+  if (kind === "agent" && bx && !(handle(s) === bx || handle(s).startsWith(`${bx}-`))) {
+    toast(`${s.name}: Parley handle "${handle(s)}" must be "${bx}" or start with "${bx}-" — edit the agent`);
+    return;
+  }
   if (s.hibernated) (s.hibernated = false), save();
   const term = ensureTerm(s);
   fitSoon(s.id);
@@ -195,7 +201,9 @@ async function start(s: Session, opts: { fresh?: boolean } = {}) {
       req: {
         id: s.id, kind, profile, name: s.name, agent: s.agent, cwd: s.cwd || HOME, args: s.args,
         sessionId: s.sessionId, launchedBefore: !!s.launchedBefore, fresh: !!opts.fresh,
-        startup: s.startup, tmuxName: s.tmuxName, env: {}, cols: term.cols, rows: term.rows,
+        startup: s.startup, tmuxName: s.tmuxName, cols: term.cols, rows: term.rows,
+        // one waker per pane: if Tyotor watches it, Parley's Stop-hook stays quiet
+        env: s.watch?.on ? { PARLEY_STOP_MODE: "off" } : {},
       },
       settings: { ...S.settings, backend: s.backend || S.settings.backend },
       onData: chan,
@@ -369,10 +377,12 @@ async function toTmux(s: Session) {
   await start(s);
 }
 
+let pokeTimer: number | undefined;
 listen<{ cmd: string; id?: string; text?: string }>("ctl", async (ev) => {
   const { cmd, id, text } = ev.payload;
   const s = sess(id);
   if (cmd === "restore") return restoreAll();
+  if (cmd === "rooms-changed") return void (clearTimeout(pokeTimer), (pokeTimer = window.setTimeout(refreshRooms, 1500)));
   if (!s) return;
   if (cmd === "notify") return notifyPane(s, (ev.payload as any).title || s.name, (ev.payload as any).body || "", (ev.payload as any).kind || "notify");
   if (cmd === "to-tmux") await toTmux(s);
@@ -386,7 +396,7 @@ listen<{ cmd: string; id?: string; text?: string }>("ctl", async (ev) => {
 
 // ---------------------------------------------------------------- Parley rooms (read-only)
 
-let ROOMS: RoomsSnapshot = { ok: false, agents: {}, rooms: [] };
+let ROOMS: RoomsSnapshot = { ok: false, agents: {}, rooms: [], identity: {}, batched: false };
 let roomsBusy = false;
 
 async function refreshRooms() {
@@ -396,7 +406,7 @@ async function refreshRooms() {
     const handles = [...new Set(S.sessions.filter((s) => s.profile !== "shell" && s.profile !== "attach").map(handle))];
     ROOMS = await invoke<RoomsSnapshot>("parley_rooms", { handles, gw: S.settings.parleyGw, token: S.settings.parleyToken });
   } catch (e) {
-    ROOMS = { ok: false, error: String(e), agents: {}, rooms: [] };
+    ROOMS = { ok: false, error: String(e), agents: {}, rooms: [], identity: {}, batched: false };
   }
   roomsBusy = false;
   watchTick();
@@ -528,7 +538,10 @@ function watchTick() {
 }
 
 function setWatch(s: Session, on: boolean) {
+  const was = !!s.watch?.on;
   s.watch = { rooms: [], ...s.watch, on };
+  if (was !== on && RT.get(s.id)?.running && s.profile !== "shell")
+    toast(`${s.name}: Parley's Stop-hook mode changes on next restart (${on ? "off while watched" : "back on"})`);
   const rt = RT.get(s.id);
   if (rt) (rt.watchPaused = undefined), (rt.backoff = 0), (rt.wakes = []);
   save();
@@ -709,7 +722,7 @@ function roomsView(): HTMLElement[] {
   });
   const orphan = S.sessions.filter((s) => s.profile !== "shell" && s.profile !== "attach" && !actualRooms(s).length && !s.rooms.length);
   if (orphan.length) rows.push(h("div", { class: "room" }, [h("div", { class: "room-head" }, [h("span", { class: "ws-name" }, ["(no room)"])]), ...orphan.map((s) => h("div", { class: "row", onclick: () => setFocus(s.id) }, [dot(s.id), h("span", { class: "nm" }, [s.name])]))]));
-  rows.push(h("p", { class: "hint" }, [`Parley ${ROOMS.gw ?? ""} · refreshes every 30s · read-only`]));
+  rows.push(h("p", { class: "hint" }, [`Parley ${ROOMS.gw ?? ""} · box ${ROOMS.box ?? "?"} · ${ROOMS.batched ? "/box/rooms" : "per-handle"} · push via parley notify when available · read-only`]));
   return rows;
 }
 
@@ -849,6 +862,7 @@ function renderHeads() {
       s.agent && s.agent !== s.name ? h("span", { class: "ph" }, [`@${s.agent}`]) : "",
       s.group ? h("span", { class: "pg" }, [s.group]) : "",
       rt.lastExit != null && s.profile === "shell" ? h("span", { class: rt.lastExit ? "exit bad" : "exit", title: "last command exit status" }, [rt.lastExit ? `✗ ${rt.lastExit}` : "✓"]) : "",
+      ROOMS.identity[handle(s)] === false ? h("span", { class: "chip missing", title: `Parley downgraded "${handle(s)}" to the box id — handle must be "${ROOMS.box}" or "${ROOMS.box}-…"` }, ["⚠ identity"]) : "",
       s.profile !== "shell" && s.profile !== "attach" ? roomChips(s) : "",
       h("span", { class: "pm" }, [`${s.profile}${rt.mode ? " · " + rt.mode : ""}`]),
       S.ui.broadcast !== "off" && focusedId && broadcastTargets(sess(focusedId)!).some((x) => x.id === id) ? h("span", { class: "bc", title: `broadcast: ${S.ui.broadcast}` }, ["📡"]) : "",

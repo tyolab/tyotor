@@ -156,4 +156,8 @@ export interface RoomsSnapshot {
   gw?: string;
   agents: Record<string, { conv: string; unread: number }[]>;
   rooms: { conv: string; title?: string; members: number; messages: number }[];
+  box?: string;
+  /** handle -> matched; false = Parley downgraded it to the bare box id */
+  identity: Record<string, boolean>;
+  batched: boolean;
 }
