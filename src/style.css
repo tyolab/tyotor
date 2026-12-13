@@ -26,11 +26,11 @@ body.no-sidebar #sidebar { display: none; }
 .ws-name { flex: 1; }
 .ws-count { color: var(--dim); font-size: 11px; font-weight: 400; }
 .grp-name { color: var(--dim); font-size: 11px; text-transform: uppercase; padding: 3px 8px 1px 22px; cursor: pointer; }
-.row { display: flex; align-items: center; gap: 6px; padding: 2px 6px 2px 8px; border-radius: 4px; cursor: pointer; }
-.row:hover { background: #1d2433; }
-.row.focused { background: #22304a; }
-.row input { margin: 0; }
-.row .nm { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#sidebar .row { display: flex; align-items: center; gap: 6px; padding: 2px 6px 2px 8px; border-radius: 4px; cursor: pointer; }
+#sidebar .row:hover { background: #1d2433; }
+#sidebar .row.focused { background: #22304a; }
+#sidebar .row input { margin: 0; }
+#sidebar .row .nm { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .badge { font-size: 10px; color: var(--dim); border: 1px solid var(--line); border-radius: 3px; padding: 0 3px; }
 .add-ws { width: 100%; margin-top: 4px; color: var(--dim); }
 
@@ -56,7 +56,7 @@ body.no-sidebar #sidebar { display: none; }
 .ws-view > .split, .ws-view > .slot { flex: 1; }
 
 /* split tree */
-.split { display: flex; min-width: 0; min-height: 0; }
+.split { display: flex; min-width: 0; min-height: 0; align-items: stretch; }
 .split.row { flex-direction: row; }
 .split.column { flex-direction: column; }
 .slot { display: flex; min-width: 0; min-height: 0; }
@@ -71,7 +71,7 @@ body.dragging .xterm { pointer-events: none; }
 .pane.focused { border-color: var(--focus); }
 .pane.drop { outline: 2px dashed var(--accent); }
 body.broadcasting .pane.focused { border-color: var(--bad); }
-.pane-head { display: flex; align-items: center; gap: 6px; padding: 2px 6px; background: var(--panel2); font-size: 12px; flex: none; cursor: grab; user-select: none; }
+.pane-head { display: flex; align-items: center; gap: 6px; padding: 2px 6px; white-space: nowrap; overflow: hidden; min-width: 0; background: var(--panel2); font-size: 12px; flex: none; cursor: grab; user-select: none; }
 .pane.focused .pane-head { background: #1d2a44; }
 .pane-head .pn { font-weight: 600; }
 .pane-head .ph { color: var(--accent); }
@@ -135,7 +135,7 @@ table.imp input:not([type=checkbox]) { width: 100%; padding: 3px 5px; }
 .viewtoggle button.on { border-color: var(--accent); color: var(--accent); }
 .room { margin-bottom: 8px; }
 .room-head { display: flex; gap: 6px; align-items: center; padding: 3px 6px; cursor: pointer; font-weight: 600; color: var(--rc, var(--fg)); }
-.row.missing { color: var(--busy); }
+#sidebar .row.missing { color: var(--busy); }
 .unread { font-size: 10px; background: var(--accent); color: #062018; border-radius: 8px; padding: 0 5px; }
 
 .pane-head .exit { font-size: 11px; color: var(--idle); }
@@ -147,7 +147,7 @@ table.imp input:not([type=checkbox]) { width: 100%; padding: 3px 5px; }
 .proj-head:hover { color: var(--fg); }
 .proj-ic { color: var(--dim); font-size: 10px; }
 .proj .grp-name { padding-left: 30px; }
-.proj .row { padding-left: 18px; }
+#sidebar .proj .row { padding-left: 18px; }
 
 .peek { font-size: 11.5px; max-height: 110px; overflow: auto; }
 .peek div { margin: 1px 0; }
@@ -155,3 +155,13 @@ table.imp input:not([type=checkbox]) { width: 100%; padding: 3px 5px; }
 .hrow { display: flex; flex: 1; gap: 8px; align-items: center; }
 .hrow input:first-child { flex: 1; }
 .follow { font-size: 11px; color: var(--dim); white-space: nowrap; display: flex; gap: 3px; align-items: center; }
+
+.pane-head > * { flex-shrink: 0; }
+.pane-head .pn { flex-shrink: 0; }
+.pane-head .ph, .pane-head .chips, .pane-head .pm { flex-shrink: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.pane-head .sp { flex: 1 1 0; min-width: 0; }
+/* WebKitGTK ignores colours on native selects unless appearance is reset */
+select { -webkit-appearance: none; appearance: none; background-color: var(--panel2); color: var(--fg); padding: 3px 22px 3px 8px;
+  background-image: linear-gradient(45deg, transparent 50%, var(--dim) 50%), linear-gradient(135deg, var(--dim) 50%, transparent 50%);
+  background-position: calc(100% - 12px) 50%, calc(100% - 7px) 50%; background-size: 5px 5px; background-repeat: no-repeat; }
+option, optgroup { background: var(--panel2); color: var(--fg); }

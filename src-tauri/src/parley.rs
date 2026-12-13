@@ -141,6 +141,18 @@ pub fn start_push_sidecar() -> Option<std::process::Child> {
     }
     c.envs(hook.iter().chain(env.iter()));
     c.stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+    // die with Tyotor even if it's killed (no orphaned subscribers)
+    #[cfg(target_os = "linux")]
+    unsafe {
+        use std::os::unix::process::CommandExt;
+        extern "C" {
+            fn prctl(option: i32, arg2: u64, arg3: u64, arg4: u64, arg5: u64) -> i32;
+        }
+        c.pre_exec(|| {
+            prctl(1 /* PR_SET_PDEATHSIG */, 15 /* SIGTERM */, 0, 0, 0);
+            Ok(())
+        });
+    }
     c.spawn().ok()
 }
 

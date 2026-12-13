@@ -276,6 +276,15 @@ pub fn plan(req: &SpawnReq, settings: &Settings, use_tmux: bool) -> Result<Plan,
         ("agent", Some(p)) => build_agent_line(req, p),
         _ => (req.startup.clone().unwrap_or_default(), None, "shell".into()),
     };
+    // Never open one conversation twice (e.g. still running in Terminator): two writers corrupt it.
+    if let Some(id) = sid.as_ref().filter(|_| mode.starts_with("resume")) {
+        if let Some(f) = discover::claude_pid_files().into_values().find(|f| &f.session_id == id) {
+            return Err(format!(
+                "conversation {} is already open in another process (pid {}, {}). Close it there first (e.g. its Terminator tab), then start again.",
+                &id[..8.min(id.len())], f.pid, f.cwd
+            ));
+        }
+    }
     // -i so ~/.bashrc runs (nvm etc. put agent CLIs on PATH there).
     // Plain bash shells get OSC 133 prompt marks via our rcfile (sources ~/.bashrc first).
     let bash_int = shell.ends_with("/bash") || shell == "bash";

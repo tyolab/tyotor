@@ -979,7 +979,8 @@ function toggleZoom(id: string) {
 
 function renderToolbar() {
   const u = S.ui;
-  if (u.toolbarX < 0) (u.toolbarX = window.innerWidth - 560), (u.toolbarY = 12);
+  // default: bottom-right, clear of pane headers
+  if (u.toolbarX < 0) (u.toolbarX = window.innerWidth - 640), (u.toolbarY = window.innerHeight - 56);
   toolbar.style.left = `${Math.min(u.toolbarX, window.innerWidth - 80)}px`;
   toolbar.style.top = `${Math.min(u.toolbarY, window.innerHeight - 40)}px`;
   const grip = h("span", { class: "grip", title: "drag" }, ["⠿"]);
