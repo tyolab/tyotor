@@ -29,6 +29,8 @@ pub struct Found {
     pub handle_why: String,
     /// intended rooms: the handle's current Parley rooms (or its real id's)
     pub rooms: Vec<String>,
+    /// CLI flags reproducing the conversation's original permission mode
+    pub args: Vec<String>,
 }
 
 fn slug(s: &str) -> String {
@@ -96,6 +98,7 @@ fn parse(path: &Path, dir: &str, kind: &'static str, re_from: &Regex, re_at: &Re
     let raw = std::fs::read_to_string(path).ok()?;
     let (mut sid, mut cwd, mut title, mut prompts, mut last) = (String::new(), String::new(), String::new(), 0, String::new());
     let mut first = String::new();
+    let (mut perm, mut approval, mut sandbox) = (String::new(), String::new(), String::new());
     for line in raw.lines() {
         let Ok(v) = serde_json::from_str::<Value>(line) else { continue };
         match (kind, v["type"].as_str()) {
@@ -110,6 +113,11 @@ fn parse(path: &Path, dir: &str, kind: &'static str, re_from: &Regex, re_at: &Re
                         first = last.clone();
                     }
                 }
+            }
+            ("claude", Some("permission-mode")) => perm = v["permissionMode"].as_str().unwrap_or("").into(),
+            ("codex", Some("turn_context")) => {
+                approval = v["payload"]["approval_policy"].as_str().unwrap_or(&approval).to_string();
+                sandbox = v["payload"]["sandbox_policy"]["type"].as_str().unwrap_or(&sandbox).to_string();
             }
             ("codex", Some("session_meta")) => {
                 sid = v["payload"]["id"].as_str().unwrap_or("").into();
@@ -139,6 +147,24 @@ fn parse(path: &Path, dir: &str, kind: &'static str, re_from: &Regex, re_at: &Re
     if sid.is_empty() || !under(&cwd, dir) {
         return None;
     }
+    // reproduce the original permission mode (Claude: permissionMode; Codex: approval + sandbox)
+    let perm_args: Vec<String> = match kind {
+        "claude" => match perm.as_str() {
+            "bypassPermissions" => vec!["--dangerously-skip-permissions".into()],
+            "acceptEdits" | "plan" => vec!["--permission-mode".into(), perm.clone()],
+            _ => vec![],
+        },
+        _ => match (approval.as_str(), sandbox.as_str()) {
+            ("never", "danger-full-access") => vec!["--dangerously-bypass-approvals-and-sandbox".into()],
+            ("", "") => vec![],
+            (a, sb) => {
+                let mut v = vec![];
+                if !a.is_empty() { v.extend(["--ask-for-approval".to_string(), a.to_string()]); }
+                if !sb.is_empty() { v.extend(["--sandbox".to_string(), sb.to_string()]); }
+                v
+            }
+        },
+    };
     if kind == "claude" {
         sid = path.file_stem()?.to_string_lossy().to_string(); // the file name is the resumable id
     }
@@ -150,7 +176,7 @@ fn parse(path: &Path, dir: &str, kind: &'static str, re_from: &Regex, re_at: &Re
     let age_h = std::fs::metadata(path).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).map(|d| d.as_secs_f64() / 3600.0).unwrap_or(0.0);
     Some(Found {
         kind, sid, cwd, title, prompts, last: last.chars().take(120).collect(), first: first.chars().take(200).collect(), age_h, froms, mentions,
-        live: None, name: String::new(), handle: String::new(), handle_why: String::new(), rooms: vec![],
+        live: None, name: String::new(), handle: String::new(), handle_why: String::new(), rooms: vec![], args: perm_args,
     })
 }
 
@@ -331,8 +357,8 @@ pub fn scan_cli(args: &[String]) {
         let rel = f.cwd.strip_prefix(&dir).filter(|r| !r.is_empty()).unwrap_or("/");
         let flag = if known.contains(&f.sid) { " [already on deck]" } else if let Some(p) = f.live { &*Box::leak(format!(" [LIVE pid {p}: close it before resuming]").into_boxed_str()) } else { "" };
         println!(
-            "  {:<34} {:<6} {} {:>5}h  {:>4} prompts  {:<34} {}{flag}\n      “{}” rooms: {:?} — last: {}",
-            f.name, f.kind, &f.sid[..8], f.age_h as u64, f.prompts, f.handle, f.handle_why, f.title, f.rooms, f.last
+            "  {:<34} {:<6} {} {:>5}h  {:>4} prompts  {:<34} {}{flag}\n      “{}” rooms: {:?} flags: {:?} — last: {}",
+            f.name, f.kind, &f.sid[..8], f.age_h as u64, f.prompts, f.handle, f.handle_why, f.title, f.rooms, f.args, f.last
         );
         let _ = rel;
     }
@@ -356,8 +382,11 @@ pub fn scan_cli(args: &[String]) {
         if !r.is_empty() {
             v.extend(["--rooms", r]);
         }
-        if !a.is_empty() {
-            v.extend(["--args", &a]);
+        // detected flags win; --args is only a fallback for Claude sessions with no recorded mode
+        let detected = f.args.join(" ");
+        let use_args = if !detected.is_empty() { detected.as_str() } else if f.kind == "claude" { a.as_str() } else { "" };
+        if !use_args.is_empty() {
+            v.extend(["--args", use_args]);
         }
         headless::add_cli(&v.iter().map(|s| s.to_string()).collect::<Vec<_>>());
         std::thread::sleep(Duration::from_millis(150));
