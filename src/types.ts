@@ -134,6 +134,12 @@ export interface Imported {
   status?: string;
   tmuxSession?: string;
   hostTerminal?: string;
+  terminatorUuid?: string;
+}
+
+export interface TLayout {
+  name: string;
+  items: Record<string, Record<string, string>>;
 }
 
 export interface TmuxSession {

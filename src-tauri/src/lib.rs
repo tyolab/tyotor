@@ -1,5 +1,6 @@
 mod ctl;
 mod discover;
+mod extras;
 mod headless;
 mod parley;
 mod pty;
@@ -148,6 +149,10 @@ pub fn cli() -> bool {
             headless::restore();
             true
         }
+        Some("notify") => {
+            extras::notify_cli(args.get(2..).unwrap_or(&[]));
+            true
+        }
         Some("console") => {
             headless::console();
             true
@@ -157,7 +162,7 @@ pub fn cli() -> bool {
             true
         }
         Some("--help") | Some("-h") => {
-            println!("tyotor                   launch the GUI\ntyotor restore           start every autostart agent under tmux (no GUI; e.g. at login)\ntyotor remote            open the supervisor console (use over ssh / Reach)\ntyotor console           the console itself (numbered menu)\ntyotor list           print workspace/group/name/session table\ntyotor attach <name>  attach to an agent's tmux session (ssh-friendly)\ntyotor import         print running agent sessions (JSON)\n\nstate: {}", state_path().display());
+            println!("tyotor                   launch the GUI\ntyotor restore           start every autostart agent under tmux (no GUI; e.g. at login)\ntyotor remote            open the supervisor console (use over ssh / Reach)\ntyotor console           the console itself (numbered menu)\ntyotor notify [msg]      from an agent hook: flag this pane + desktop notification\ntyotor list           print workspace/group/name/session table\ntyotor attach <name>  attach to an agent's tmux session (ssh-friendly)\ntyotor import         print running agent sessions (JSON)\n\nstate: {}", state_path().display());
             true
         }
         _ => false,
@@ -196,6 +201,9 @@ pub fn run() {
             pty::tmux_rename,
             pty::tmux_list,
             parley::parley_rooms,
+            extras::desktop_notify,
+            extras::terminator_layouts,
+            extras::tmux_prompt_jump,
         ])
         .on_window_event(|win, ev| {
             if let tauri::WindowEvent::Destroyed = ev {

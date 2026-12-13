@@ -277,7 +277,12 @@ pub fn plan(req: &SpawnReq, settings: &Settings, use_tmux: bool) -> Result<Plan,
         _ => (req.startup.clone().unwrap_or_default(), None, "shell".into()),
     };
     // -i so ~/.bashrc runs (nvm etc. put agent CLIs on PATH there).
+    // Plain bash shells get OSC 133 prompt marks via our rcfile (sources ~/.bashrc first).
+    let bash_int = shell.ends_with("/bash") || shell == "bash";
     let inner = match (line.is_empty(), settings.keep_shell) {
+        (true, _) if bash_int && req.kind == "shell" => {
+            Some(format!("exec {} --rcfile {} -i", sh_quote(&shell), sh_quote(&crate::extras::bash_rcfile().display().to_string())))
+        }
         (true, _) => None,
         (false, true) => Some(format!("{line}; exec {} -l", sh_quote(&shell))),
         (false, false) => Some(line.clone()),

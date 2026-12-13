@@ -1,0 +1,196 @@
+//! Borrowed-behaviour features (ideas from Terminator / Kitty / Ghostty, no code copied):
+//!  - `tyotor notify`: agent "done / needs input" hooks -> attention + desktop notification
+//!  - desktop notifications (notify-send / osascript; no plugin)
+//!  - Terminator layout import (parse ~/.config/terminator/config [layouts])
+//!  - shell integration (OSC 133 prompt marks) + tmux prompt jumping
+
+use serde::Serialize;
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::process::{Command, Stdio};
+
+// ---------------------------------------------------------------- notify
+
+/// `tyotor notify [--title T] [message…]` — call from an agent hook. Identifies the pane by
+/// the TYOTOR_SESSION env we inject (hooks inherit it), so it works for any agent and
+/// under tmux, where terminal OSC notifications are often swallowed.
+///   Claude Code:  settings.json hooks  Notification/Stop -> `tyotor notify`
+///   Codex:        config.toml  notify = ["tyotor", "notify"]   (gets a JSON arg)
+/// JSON args/stdin are summarised (codex: type + last-assistant-message).
+pub fn notify_cli(args: &[String]) {
+    let Ok(id) = std::env::var("TYOTOR_SESSION") else {
+        eprintln!("tyotor notify: not inside a Tyotor session (TYOTOR_SESSION unset)");
+        return;
+    };
+    let mut title = std::env::var("TYOTOR_NAME").unwrap_or_else(|_| "agent".into());
+    let mut words = vec![];
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        if a == "--title" {
+            if let Some(t) = it.next() {
+                title = t.clone();
+            }
+        } else {
+            words.push(a.clone());
+        }
+    }
+    let mut body = words.join(" ");
+    // Claude hooks send JSON on stdin; codex passes JSON as the argument.
+    let mut kind = "notify".to_string();
+    let raw = if body.trim_start().starts_with('{') {
+        Some(body.clone())
+    } else if !atty_stdin() {
+        let mut s = String::new();
+        let _ = std::io::Read::read_to_string(&mut std::io::stdin(), &mut s);
+        Some(s).filter(|s| s.trim_start().starts_with('{'))
+    } else {
+        None
+    };
+    if let Some(v) = raw.and_then(|r| serde_json::from_str::<Value>(&r).ok()) {
+        kind = v["hook_event_name"].as_str().or(v["type"].as_str()).unwrap_or("notify").to_string();
+        body = v["message"]
+            .as_str()
+            .or(v["last-assistant-message"].as_str())
+            .map(|m| m.chars().take(160).collect())
+            .unwrap_or_else(|| kind.clone());
+    }
+    if body.is_empty() {
+        body = "needs your attention".into();
+    }
+    let req = json!({"cmd": "notify", "id": id, "title": title, "body": body, "kind": kind});
+    if crate::ctl::request(req).is_err() {
+        // no GUI: still tell the human
+        desktop_notify(title, body);
+    }
+}
+
+fn atty_stdin() -> bool {
+    #[cfg(unix)]
+    {
+        extern "C" {
+            fn isatty(fd: i32) -> i32;
+        }
+        unsafe { isatty(0) == 1 }
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
+#[tauri::command]
+pub fn desktop_notify(title: String, body: String) {
+    #[cfg(target_os = "linux")]
+    let _ = Command::new("notify-send").args(["-a", "Tyotor", &title, &body]).stderr(Stdio::null()).spawn();
+    #[cfg(target_os = "macos")]
+    let _ = Command::new("osascript")
+        .args(["-e", &format!("display notification {:?} with title {:?}", body, title)])
+        .spawn();
+}
+
+// ---------------------------------------------------------------- Terminator layouts
+
+#[derive(Serialize)]
+pub struct TLayout {
+    name: String,
+    /// section name -> key/values (type, parent, order, ratio, labels, uuid, directory, command, title…)
+    items: HashMap<String, HashMap<String, String>>,
+}
+
+/// Minimal ConfigObj reader for the `[layouts]` section of Terminator's config.
+pub fn parse_terminator(text: &str) -> Vec<TLayout> {
+    let mut out: Vec<TLayout> = vec![];
+    let mut in_layouts = false;
+    let mut cur_item: Option<String> = None;
+    for raw in text.lines() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if line.starts_with('[') {
+            let depth = line.chars().take_while(|&c| c == '[').count();
+            let name = line.trim_matches(|c| c == '[' || c == ']').trim().to_string();
+            match depth {
+                1 => {
+                    in_layouts = name == "layouts";
+                    cur_item = None;
+                }
+                2 if in_layouts => {
+                    out.push(TLayout { name, items: HashMap::new() });
+                    cur_item = None;
+                }
+                3 if in_layouts => {
+                    if let Some(l) = out.last_mut() {
+                        l.items.insert(name.clone(), HashMap::new());
+                    }
+                    cur_item = Some(name);
+                }
+                _ => {}
+            }
+            continue;
+        }
+        if let (true, Some(item), Some((k, v))) = (in_layouts, &cur_item, line.split_once('=')) {
+            if let Some(l) = out.last_mut() {
+                l.items.get_mut(item).map(|m| m.insert(k.trim().to_string(), v.trim().to_string()));
+            }
+        }
+    }
+    out
+}
+
+#[tauri::command]
+pub fn terminator_layouts() -> Vec<TLayout> {
+    let p = dirs::config_dir().unwrap_or_default().join("terminator").join("config");
+    std::fs::read_to_string(p).map(|t| parse_terminator(&t)).unwrap_or_default()
+}
+
+// ---------------------------------------------------------------- shell integration
+
+/// bash snippet: sources ~/.bashrc, then emits OSC 133 prompt marks (A prompt, B input,
+/// C output, D;exit). Under tmux, tmux ≥ 3.4 consumes them for prompt navigation; we also
+/// send a passthrough copy of D so Tyotor's pane header can show the last exit status.
+const BASH_INTEGRATION: &str = r#"# generated by Tyotor
+[ -f ~/.bashrc ] && . ~/.bashrc
+__ty_osc() { if [ -n "$TMUX" ]; then printf '\e]133;%s\a' "$1"; printf '\ePtmux;\e\e]133;%s\a\e\\' "$1"; else printf '\e]133;%s\a' "$1"; fi; }
+# PS0 runs in a subshell, so keep it stateless: C on every exec, D before every prompt but the first
+__ty_pre() { local s=$?; [ -n "$__ty_up" ] && __ty_osc "D;$s"; __ty_up=1; __ty_osc A; return $s; }
+PROMPT_COMMAND="__ty_pre${PROMPT_COMMAND:+;$PROMPT_COMMAND}"
+PS1="$PS1\[$(__ty_osc B)\]"
+PS0="${PS0}\$(__ty_osc C)"
+"#;
+
+pub fn bash_rcfile() -> std::path::PathBuf {
+    let p = dirs::config_dir().unwrap_or_default().join("tyotor").join("bash-integration.sh");
+    if std::fs::read_to_string(&p).ok().as_deref() != Some(BASH_INTEGRATION) {
+        if let Some(d) = p.parent() {
+            let _ = std::fs::create_dir_all(d);
+        }
+        let _ = std::fs::write(&p, BASH_INTEGRATION);
+    }
+    p
+}
+
+/// Jump to the previous/next shell prompt inside a tmux-backed pane (tmux copy-mode
+/// understands OSC 133 since 3.4).
+#[tauri::command]
+pub fn tmux_prompt_jump(name: String, tmux_socket: Option<String>, up: bool) {
+    let t = format!("={name}:");
+    let mut c = Command::new("tmux");
+    c.args(crate::pty::tmux_base(&tmux_socket));
+    c.args(["copy-mode", "-t", &t, ";", "send-keys", "-X", "-t", &t, if up { "previous-prompt" } else { "next-prompt" }]);
+    let _ = c.stderr(Stdio::null()).status();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn terminator_config() {
+        let cfg = "[global_config]\n[layouts]\n  [[agents]]\n    [[[window0]]]\n      type = Window\n      parent = \"\"\n    [[[child1]]]\n      type = Notebook\n      parent = window0\n      labels = ASX, US\n    [[[terminal2]]]\n      type = Terminal\n      parent = child1\n      order = 0\n      uuid = urn:uuid:07b6d195-c4d2-483a-8eaa-74491bf4130a\n      directory = /tmp\n[plugins]\n";
+        let l = parse_terminator(cfg);
+        assert_eq!(l.len(), 1);
+        assert_eq!(l[0].name, "agents");
+        assert_eq!(l[0].items["child1"]["labels"], "ASX, US");
+        assert_eq!(l[0].items["terminal2"]["uuid"], "urn:uuid:07b6d195-c4d2-483a-8eaa-74491bf4130a");
+    }
+}

@@ -5,7 +5,7 @@ import { FitAddon } from "@xterm/addon-fit";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import type { AppState, Broadcast, Imported, LiveAgent, RoomsSnapshot, Session, Target, TmuxSession, ToolButton, Workspace } from "./types";
+import type { AppState, Broadcast, Imported, LiveAgent, RoomsSnapshot, Session, Target, TLayout, TmuxSession, ToolButton, Workspace } from "./types";
 import * as L from "./layout";
 import { defaultState, groupFromHandle, migrate } from "./defaults";
 import { h, modal, ask, toast } from "./ui";
@@ -32,6 +32,10 @@ interface Runtime {
   wakeUnread: number;
   backoff: number;
   watchPaused?: string;
+  /** OSC 133 prompt marks (pty backend; tmux handles its own) + last exit status */
+  prompts: import("@xterm/xterm").IMarker[];
+  lastExit?: number;
+  lastNotify: number;
   lastOut: number;
   mode?: string;
   attention: boolean;
@@ -75,7 +79,7 @@ function ensureRuntime(s: Session): Runtime {
     renderStage();
   });
   new ResizeObserver(() => fitSoon(s.id)).observe(body);
-  rt = { pane, body, running: false, status: s.hibernated ? "hibernated" : "stopped", lastOut: 0, idleSince: 0, attention: false, lastInput: 0, wakes: [], wakeUnread: 0, backoff: 0 };
+  rt = { pane, body, running: false, status: s.hibernated ? "hibernated" : "stopped", lastOut: 0, idleSince: 0, attention: false, lastInput: 0, wakes: [], wakeUnread: 0, backoff: 0, prompts: [], lastNotify: 0 };
   RT.set(s.id, rt);
   placeholder(s);
   return rt;
@@ -127,6 +131,26 @@ function ensureTerm(s: Session): Terminal {
     return !globalKey(e);
   });
   term.element?.addEventListener("contextmenu", (e) => e.shiftKey || paneMenu(e, s));
+  // Terminal notifications as Ghostty/Kitty/iTerm2 do them: OSC 9, OSC 777;notify, OSC 99, bell.
+  term.parser.registerOscHandler(9, (d) => (d.startsWith("4;") || notifyPane(s, s.name, d, "osc9"), true));
+  term.parser.registerOscHandler(777, (d) => {
+    const [k, title, ...body] = d.split(";");
+    if (k === "notify") notifyPane(s, title || s.name, body.join(";") || title, "osc777");
+    return true;
+  });
+  term.parser.registerOscHandler(99, (d) => (notifyPane(s, s.name, d.slice(d.indexOf(";") + 1), "osc99"), true));
+  term.onBell(() => notifyPane(s, s.name, "🔔", "bell"));
+  // Shell integration (OSC 133): prompt marks for jumping + last exit status.
+  term.parser.registerOscHandler(133, (d) => {
+    if (d.startsWith("A")) {
+      const m = term.registerMarker(0);
+      if (m) rt.prompts.push(m), rt.prompts.length > 500 && rt.prompts.shift()?.dispose();
+    } else if (d.startsWith("D")) {
+      const code = parseInt(d.split(";")[1] ?? "", 10);
+      if (!isNaN(code) && code !== rt.lastExit) (rt.lastExit = code), renderHeads();
+    }
+    return true;
+  });
   rt.term = term;
   rt.fit = fit;
   return term;
@@ -350,6 +374,7 @@ listen<{ cmd: string; id?: string; text?: string }>("ctl", async (ev) => {
   const s = sess(id);
   if (cmd === "restore") return restoreAll();
   if (!s) return;
+  if (cmd === "notify") return notifyPane(s, (ev.payload as any).title || s.name, (ev.payload as any).body || "", (ev.payload as any).kind || "notify");
   if (cmd === "to-tmux") await toTmux(s);
   else if (cmd === "restart") await restart(s);
   else if (cmd === "hibernate") await hibernate(s);
@@ -427,6 +452,37 @@ function roomChips(s: Session, max = 6): HTMLElement {
   }
   if (names.length > max) box.appendChild(h("span", { class: "chip more", title: names.slice(max).join(", ") }, [`+${names.length - max}`]));
   return box;
+}
+
+// ---------------------------------------------------------------- notifications & prompt jumps
+
+/** An agent says "done / needs input" (OSC 9/777/99, bell, or `tyotor notify` from a hook). */
+function notifyPane(s: Session, title: string, body: string, kind: string) {
+  const rt = RT.get(s.id);
+  if (!rt) return;
+  const looking = document.hasFocus() && focusedId === s.id;
+  if (!looking) rt.attention = true;
+  // hook events that mean "turn finished" also make the agent idle immediately (helps watch)
+  if (/stop|idle|agent-turn-complete/i.test(kind) && rt.running && !rt.live?.status) (rt.status = "idle"), (rt.idleSince = Date.now());
+  renderSidebar();
+  renderHeads();
+  if (looking || Date.now() - rt.lastNotify < 10000) return;
+  rt.lastNotify = Date.now();
+  if (kind !== "bell") invoke("desktop_notify", { title: `${title} · ${ws(s.workspaceId)?.name ?? ""}`, body }).catch(() => {});
+}
+
+/** Alt+Shift+Up/Down: previous/next shell prompt. tmux panes use tmux's own OSC 133 support. */
+function jumpPrompt(up: boolean) {
+  const s = sess(focusedId), rt = RT.get(focusedId || "");
+  if (!s || !rt?.term) return;
+  if (s.tmuxName && (s.backend || S.settings.backend) === "tmux") {
+    invoke("tmux_prompt_jump", { name: s.tmuxName, tmuxSocket: S.settings.tmuxSocket, up });
+    return;
+  }
+  const top = rt.term.buffer.active.viewportY;
+  const lines = rt.prompts.filter((m) => !m.isDisposed).map((m) => m.line);
+  const target = up ? lines.filter((l) => l < top).pop() : lines.find((l) => l > top);
+  if (target != null) rt.term.scrollToLine(target);
 }
 
 // ---------------------------------------------------------------- watch rooms
@@ -792,6 +848,7 @@ function renderHeads() {
       h("span", { class: "pn", ondblclick: () => editSession(s) }, [s.name]),
       s.agent && s.agent !== s.name ? h("span", { class: "ph" }, [`@${s.agent}`]) : "",
       s.group ? h("span", { class: "pg" }, [s.group]) : "",
+      rt.lastExit != null && s.profile === "shell" ? h("span", { class: rt.lastExit ? "exit bad" : "exit", title: "last command exit status" }, [rt.lastExit ? `✗ ${rt.lastExit}` : "✓"]) : "",
       s.profile !== "shell" && s.profile !== "attach" ? roomChips(s) : "",
       h("span", { class: "pm" }, [`${s.profile}${rt.mode ? " · " + rt.mode : ""}`]),
       S.ui.broadcast !== "off" && focusedId && broadcastTargets(sess(focusedId)!).some((x) => x.id === id) ? h("span", { class: "bc", title: `broadcast: ${S.ui.broadcast}` }, ["📡"]) : "",
@@ -1008,7 +1065,11 @@ function editSession(s?: Session, wsId?: string, place?: { at: string; dir: "row
 }
 
 async function importDialog() {
-  const [found, tmux] = await Promise.all([invoke<Imported[]>("import_running"), invoke<TmuxSession[]>("tmux_list", { tmuxSocket: S.settings.tmuxSocket })]);
+  const [found, tmux, tlayouts] = await Promise.all([
+    invoke<Imported[]>("import_running"),
+    invoke<TmuxSession[]>("tmux_list", { tmuxSocket: S.settings.tmuxSocket }),
+    invoke<TLayout[]>("terminator_layouts"),
+  ]);
   const known = new Set(S.sessions.map((s) => s.sessionId).filter(Boolean));
   const knownTmux = new Set(S.sessions.map((s) => s.tmuxName).filter(Boolean));
   const rows = found.filter((f) => !f.sessionId || !known.has(f.sessionId)).map((f) => {
@@ -1029,6 +1090,18 @@ async function importDialog() {
       ...rows.map((r) => h("tr", {}, [h("td", {}, [r.on]), h("td", {}, [r.name]), h("td", {}, [r.ws]), h("td", {}, [r.f.kind]),
         h("td", { class: "mono" }, [r.f.sessionId ? r.f.sessionId.slice(0, 8) : "— (will use continue)"]), h("td", { class: "mono" }, [r.f.cwd.replace(HOME, "~")]), h("td", { class: "mono" }, [r.f.args.join(" ")])])),
     ]) : h("p", {}, ["No new running agents found."]),
+    h("div", {}, [
+      h("h4", {}, ["Terminator layouts (tabs & splits exactly as saved)"]),
+      h("p", { class: "hint" }, ["In Terminator: Preferences → Layouts → Add (saves the current window with every tab and split). Terminals running an agent are matched by their Terminator uuid, so each agent lands in its own tab/position with its session id."]),
+      ...tlayouts.filter((l) => Object.keys(l.items).length > 2).map((l) => {
+        const plan = planTerminator(l, found);
+        return h("div", { class: "fr" }, [
+          h("button", { onclick: () => { applyTerminator(plan); document.querySelector(".modal-wrap")?.remove(); } }, [`Import "${l.name}"`]),
+          h("span", { class: "hint" }, [`${plan.tabs.length} tab(s) · ${plan.panes} pane(s) · ${plan.matched} running agent(s) matched`]),
+        ]);
+      }),
+      tlayouts.filter((l) => Object.keys(l.items).length > 2).length ? "" : h("p", { class: "hint" }, ["No saved multi-terminal layouts found in ~/.config/terminator/config."]),
+    ]),
     trows.length ? h("div", {}, [h("h4", {}, ["Existing tmux sessions (attach as-is)"]),
       ...trows.map((r) => h("label", { class: "fr" }, [r.on, h("span", { class: "mono" }, [`${r.t.name}  ${r.t.cwd.replace(HOME, "~")}${r.t.attached ? "  (attached elsewhere)" : ""}`])]))]) : "",
   ], () => {
@@ -1058,6 +1131,79 @@ async function importDialog() {
     toast(`imported ${n} — close the originals, then ⟳ Restore all`);
     return true;
   }, "Import");
+}
+
+// ---------------------------------------------------------------- Terminator layout import
+
+interface TPlan { tabs: { name: string; tree: L.LNode; sessions: Session[] }[]; panes: number; matched: number }
+
+const unq = (v?: string) => (v ?? "").trim().replace(/^["']|["']$/g, "");
+
+function planTerminator(l: TLayout, running: Imported[]): TPlan {
+  const items = Object.entries(l.items).map(([name, p]) => ({ name, p: Object.fromEntries(Object.entries(p).map(([k, v]) => [k, unq(v)])) }));
+  const kids = (parent: string) => items.filter((i) => i.p.parent === parent).sort((a, b) => +(a.p.order || 0) - +(b.p.order || 0));
+  const known = new Set(S.sessions.map((s) => s.sessionId).filter(Boolean));
+  let panes = 0, matched = 0, n = 0;
+  const plan: TPlan = { tabs: [], panes: 0, matched: 0 };
+  const build = (it: { name: string; p: Record<string, string> }, out: Session[]): L.LNode | undefined => {
+    const t = it.p.type;
+    if (t === "Terminal") {
+      panes++;
+      const uuid = it.p.uuid?.replace(/^urn:uuid:/, "");
+      const r = running.find((x) => x.terminatorUuid && x.terminatorUuid === uuid);
+      if (r?.sessionId && known.has(r.sessionId)) return undefined; // already on the deck
+      const id = uid("s");
+      if (r) {
+        matched++;
+        const name = r.agent || r.title || it.p.title || `${r.kind}-${r.pid}`;
+        out.push({ id, name, agent: r.agent || name, profile: S.profiles.some((p) => p.id === r.kind) ? r.kind : "shell", workspaceId: "", group: "",
+          cwd: r.cwd, args: r.args, sessionId: r.sessionId, launchedBefore: true, autostart: true, rooms: [], order: n++ });
+      } else {
+        out.push({ id, name: it.p.title || `shell-${++n}`, profile: "shell", workspaceId: "", group: "", cwd: it.p.directory || HOME,
+          args: [], startup: it.p.command || undefined, autostart: true, rooms: [], order: n++ });
+      }
+      return L.leaf(id);
+    }
+    const cs = kids(it.name).map((c) => build(c, out)).filter(Boolean) as L.LNode[];
+    if (t === "HPaned" || t === "VPaned") {
+      if (cs.length < 2) return cs[0];
+      const r = Math.min(0.9, Math.max(0.1, parseFloat(it.p.ratio) || 0.5));
+      return { t: "split", dir: t === "HPaned" ? "row" : "column", sizes: [r, 1 - r], kids: cs };
+    }
+    return cs[0];
+  };
+  for (const win of items.filter((i) => i.p.type === "Window")) {
+    const top = kids(win.name)[0];
+    if (!top) continue;
+    if (top.p.type === "Notebook") {
+      const labels = (top.p.labels || "").split(",").map(unq);
+      kids(top.name).forEach((tab, i) => {
+        const sessions: Session[] = [];
+        const tree = build(tab, sessions);
+        if (!tree) return;
+        const lbl = labels[i] && labels[i] !== "None" ? labels[i] : groupFromHandle(sessions.find((x) => x.agent)?.agent) || `Tab ${i + 1}`;
+        plan.tabs.push({ name: lbl, tree, sessions });
+      });
+    } else {
+      const sessions: Session[] = [];
+      const tree = build(top, sessions);
+      if (tree) plan.tabs.push({ name: win.p.title || l.name, tree, sessions });
+    }
+  }
+  plan.panes = panes;
+  plan.matched = matched;
+  return plan;
+}
+
+function applyTerminator(plan: TPlan) {
+  for (const t of plan.tabs) {
+    const w: Workspace = { id: uid("ws"), name: t.name, cols: 0, layout: t.tree };
+    S.workspaces.push(w);
+    for (const s of t.sessions) (s.workspaceId = w.id), S.sessions.push(s);
+  }
+  save();
+  renderAll();
+  toast(`imported ${plan.tabs.length} tab(s), ${plan.matched} agent(s) — close Terminator, then ⟳ Restore all`);
 }
 
 function settingsDialog() {
@@ -1119,6 +1265,7 @@ function globalKey(e: KeyboardEvent): boolean {
     if (n) activate(n.id);
     return true;
   }
+  if (e.altKey && e.shiftKey && !e.ctrlKey && (e.code === "ArrowUp" || e.code === "ArrowDown")) return jumpPrompt(e.code === "ArrowUp"), true;
   if (e.altKey && !e.ctrlKey && !e.shiftKey && arrows[e.code]) return focusDir(...arrows[e.code]), true;
   if (e.altKey && !e.ctrlKey && !e.shiftKey && e.code === "KeyA") return setBroadcast("all"), true;
   if (e.altKey && !e.ctrlKey && !e.shiftKey && e.code === "KeyG") return setBroadcast("group"), true;

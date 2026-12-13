@@ -124,6 +124,11 @@ A Terminator-class terminal built for fleets of named agents: **a better Termina
 - R7c.5 (planned) Driven by push (Parley's tyomq nudges) instead of polling; avoid double-waking alongside
   Parley's own Stop-hook / `parley notify`.
 
+### G7d. Notifications & shell integration (should)
+- R7d.1 Agent "done / needs input" → attention marker + desktop notification, from hooks (`tyotor notify`),
+  OSC 9/777/99 or the bell. A turn-finished event marks the agent idle.
+- R7d.2 Shell panes: prompt marks (`Alt+Shift+↑/↓` to jump) and last exit status.
+
 ### G8. Memory discipline (must)
 - R8.1 The GUI stays small: no Electron, no UI framework, no WebGL context per pane.
 - R8.2 Stopped or hibernated panes hold **no terminal object** (placeholder only).
@@ -137,6 +142,9 @@ A Terminator-class terminal built for fleets of named agents: **a better Termina
 - R9.1 **Import** running agents (e.g. from Terminator) by reading the live process table: kind, cwd,
   session id, Parley handle, args. Each becomes a deck entry; the tab is guessed from the handle
   (`work3-agent-trader#2` → `trader`) and is editable.
+
+- R9.2 **Import a saved Terminator layout**: tabs and splits as saved, with running agents matched by
+  Terminator uuid.
 
 ### G10. Open source (must)
 - R10.1 MIT licence; reuse permissive OSS (Tauri, xterm.js, portable-pty, tmux).
@@ -162,6 +170,8 @@ A Terminator-class terminal built for fleets of named agents: **a better Termina
 - 2026-12-13 Gemini resume form: not a concern.
 - 2026-12-13 Jobs and intended rooms live in Tyotor. **Tyotor overrides Parley** for name and job.
 - 2026-12-13 Watch rooms is a per-session feature.
+- 2026-12-13 Borrow from Terminator/Kitty/Ghostty: notifications, shell integration, Terminator layout import (behaviour only; no GPL code).
+- 2026-12-13 Reach option 2 (Reach broker supports `tmux -L tyotor`, so every agent is its own Reach session): approved by Eric.
 
 ## 6. Open questions
 - Q1 Parley identity handshake (checkin → negotiated handle, lease refresh, endpoint on :8890 vs :8790):

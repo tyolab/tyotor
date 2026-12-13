@@ -137,3 +137,6 @@ table.imp input:not([type=checkbox]) { width: 100%; padding: 3px 5px; }
 .room-head { display: flex; gap: 6px; align-items: center; padding: 3px 6px; cursor: pointer; font-weight: 600; color: var(--rc, var(--fg)); }
 .row.missing { color: var(--busy); }
 .unread { font-size: 10px; background: var(--accent); color: #062018; border-radius: 8px; padding: 0 5px; }
+
+.pane-head .exit { font-size: 11px; color: var(--idle); }
+.pane-head .exit.bad { color: var(--bad); }

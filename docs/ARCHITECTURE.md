@@ -91,6 +91,31 @@ ssh work3 -t tyotor remote  → attach supervisor → "3⏎" → switch-client t
 - Identity (in negotiation): Parley real id `<box>-agent-<slug>` + per-pane badge `#N` + lease. Tyotor
   will check in at launch (name + job, Tyotor authoritative) and export the returned handle.
 
+## 2e. Prior art & licences: what we borrow
+
+Tyotor is MIT. **No code is copied from GPL projects**; we reimplement behaviour.
+
+| Project | Licence | Borrowed (behaviour / ideas) |
+|---|---|---|
+| Terminator | GPL-2.0 | keybindings, split semantics, groups + broadcast typing, custom-commands → command bar; **layout import** (we parse its saved `[layouts]`: Window/Notebook/HPaned/VPaned/Terminal, `labels`, `ratio`, `uuid`, `directory`, `command`) |
+| Kitty | GPL-3.0 | remote-control protocol → our ctl socket / planned JSON API; session files → restore; OSC 99 notifications; keyboard protocol passthrough |
+| Ghostty | MIT | OSC 777 notifications, OSC 133 shell integration; libghostty is a candidate future core (native, MIT) |
+| WezTerm | MIT | **code reused**: `portable-pty` |
+| iTerm2 / VS Code | — | OSC 9 notifications; OSC 133 prompt marks |
+
+Implemented from these:
+- **Notifications**: OSC 9 / 777 / 99 + bell in xterm.js, plus `tyotor notify` for agent hooks
+  (`TYOTOR_SESSION` → ctl socket; works under tmux). Attention marker, desktop notification
+  (`notify-send`/`osascript`, no plugin), turn-finished ⇒ idle. See NOTIFICATIONS.md.
+- **Shell integration**: bash shell panes start with `--rcfile ~/.config/tyotor/bash-integration.sh`
+  (sources `~/.bashrc`, then emits OSC 133 A/B/C/D). `Alt+Shift+↑/↓` jumps between prompts: xterm
+  markers on the pty backend, tmux `previous-prompt`/`next-prompt` on the tmux backend (tmux ≥ 3.4
+  consumes OSC 133; a passthrough copy of `D` gives the pane header ✓ / ✗ exit status).
+- **Terminator layout import**: Import dialog → "Terminator layouts". Each tab becomes a workspace
+  with the same split tree and ratios. Terminals running an agent are matched to live processes by
+  `TERMINATOR_UUID` = layout `uuid`, so they come in with session id, handle and args. Other terminals
+  become shell panes with their saved `directory` / `command`.
+
 ## 3. Data model (`~/.config/tyotor/state.json`)
 
 ```ts

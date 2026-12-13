@@ -15,6 +15,9 @@ Gemini, opencode, Kimi, pi, aider or anything else.
 - **👁 Watch rooms**: nudge an idle agent when its rooms get messages (never interrupts, loop-guarded).
 - **Remote control**: `ssh box -t tyotor remote` → supervisor console → jump into any agent (F12 back).
 - **Headless restore**: `tyotor restore` brings every agent back under tmux, no GUI needed.
+- **Notifications**: agent hooks (`tyotor notify`), OSC 9/777/99 and bell → attention + desktop notification ([setup](docs/NOTIFICATIONS.md)).
+- **Shell integration**: prompt marks (Alt+Shift+↑/↓), last exit status.
+- **Import a Terminator layout**: tabs and splits exactly as saved; running agents matched by uuid.
 - **Import** agents already running in Terminator (or anywhere) with their ids and handles.
 
 Docs: [requirements](docs/REQUIREMENTS.md) · [design & architecture](docs/ARCHITECTURE.md)

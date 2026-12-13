@@ -304,6 +304,8 @@ pub struct Imported {
     pub status: Option<String>,
     pub tmux_session: Option<String>,
     pub host_terminal: Option<String>,
+    /// Terminator terminal uuid (matches `uuid` in saved Terminator layouts)
+    pub terminator_uuid: Option<String>,
 }
 
 /// Flags each profile manages itself; strip them so a relaunch doesn't duplicate them.
@@ -396,6 +398,7 @@ pub fn import_running() -> Vec<Imported> {
                 status: live.and_then(|l| l.status),
                 tmux_session,
                 host_terminal,
+                terminator_uuid: env.get("TERMINATOR_UUID").map(|u| u.trim_start_matches("urn:uuid:").to_string()),
             }
         })
         .collect();
