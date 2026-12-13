@@ -1,0 +1,927 @@
+import "@xterm/xterm/css/xterm.css";
+import "./style.css";
+import { Terminal } from "@xterm/xterm";
+import { FitAddon } from "@xterm/addon-fit";
+import { WebLinksAddon } from "@xterm/addon-web-links";
+import { Channel, invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import type { AppState, Broadcast, Imported, LiveAgent, Session, Target, TmuxSession, ToolButton, Workspace } from "./types";
+import * as L from "./layout";
+import { defaultState, groupFromHandle, migrate } from "./defaults";
+import { h, modal, ask, toast } from "./ui";
+
+// ---------------------------------------------------------------- state
+
+let S: AppState = defaultState();
+let HOME = "";
+const uid = (p: string) => `${p}-${Math.random().toString(36).slice(2, 10)}`;
+
+interface Runtime {
+  /** created on start, disposed on stop/hibernate — stopped panes cost ~nothing */
+  term?: Terminal;
+  fit?: FitAddon;
+  pane: HTMLElement;
+  body: HTMLElement;
+  running: boolean;
+  status: "idle" | "busy" | "exited" | "stopped" | "starting" | "hibernated";
+  idleSince: number;
+  lastOut: number;
+  mode?: string;
+  attention: boolean;
+  live?: LiveAgent;
+}
+const RT = new Map<string, Runtime>();
+const selected = new Set<string>();
+let focusedId: string | undefined;
+let zoomedId: string | undefined;
+
+let saveTimer: number | undefined;
+function save() {
+  clearTimeout(saveTimer);
+  saveTimer = window.setTimeout(() => invoke("save_state", { state: S }).catch((e) => toast(`save failed: ${e}`)), 400);
+}
+
+const ws = (id?: string) => S.workspaces.find((w) => w.id === id);
+const sess = (id?: string) => S.sessions.find((s) => s.id === id);
+const inWs = (wid: string) => S.sessions.filter((s) => s.workspaceId === wid).sort((a, b) => a.order - b.order);
+const handle = (s: Session) => s.agent || s.name;
+
+// ---------------------------------------------------------------- terminals
+
+function ensureRuntime(s: Session): Runtime {
+  let rt = RT.get(s.id);
+  if (rt) return rt;
+  const body = h("div", { class: "pane-body" });
+  const head = h("header", { class: "pane-head", draggable: "true" });
+  head.addEventListener("dragstart", (e) => e.dataTransfer!.setData("text/agentdeck", s.id));
+  const pane = h("section", { class: "pane", "data-id": s.id }, [head, body]);
+  pane.addEventListener("mousedown", () => setFocus(s.id), true);
+  pane.addEventListener("dragover", (e) => e.dataTransfer!.types.includes("text/agentdeck") && (e.preventDefault(), pane.classList.add("drop")));
+  pane.addEventListener("dragleave", () => pane.classList.remove("drop"));
+  pane.addEventListener("drop", (e) => {
+    pane.classList.remove("drop");
+    const other = sess(e.dataTransfer!.getData("text/agentdeck"));
+    if (!other || other.id === s.id) return;
+    if (other.workspaceId !== s.workspaceId) moveTo(other, s.workspaceId, s.id);
+    else L.swap(ws(s.workspaceId)?.layout, other.id, s.id);
+    save();
+    renderStage();
+  });
+  new ResizeObserver(() => fitSoon(s.id)).observe(body);
+  rt = { pane, body, running: false, status: s.hibernated ? "hibernated" : "stopped", lastOut: 0, idleSince: 0, attention: false };
+  RT.set(s.id, rt);
+  placeholder(s);
+  return rt;
+}
+
+/** Lightweight stand-in for a pane with no live terminal. */
+function placeholder(s: Session) {
+  const rt = RT.get(s.id)!;
+  const msg = s.hibernated ? "💤 hibernated — memory freed" : rt.status === "exited" ? "process exited" : "not running";
+  rt.body.replaceChildren(h("div", { class: "ph-body" }, [
+    h("div", { class: "ph-name" }, [s.name]),
+    h("div", { class: "hint" }, [`${msg} · ${s.profile}${s.sessionId ? " · " + s.sessionId.slice(0, 8) : ""}`]),
+    h("button", { class: "primary", onclick: () => start(s) }, [s.sessionId ? "▶ Resume" : "▶ Start"]),
+  ]));
+}
+
+function ensureTerm(s: Session): Terminal {
+  const rt = RT.get(s.id)!;
+  if (rt.term) return rt.term;
+  const term = new Terminal({
+    fontSize: S.settings.fontSize,
+    fontFamily: S.settings.fontFamily,
+    scrollback: S.settings.scrollback,
+    cursorBlink: false, // a blinking cursor in 40 panes is 40 timers
+    theme: { background: "#0f1218", foreground: "#d8dee9", cursor: "#5fd7af", selectionBackground: "#33415580" },
+  });
+  const fit = new FitAddon();
+  term.loadAddon(fit);
+  term.loadAddon(new WebLinksAddon());
+  rt.body.replaceChildren();
+  term.open(rt.body);
+  term.onData((d) => {
+    for (const t of broadcastTargets(s)) invoke("pty_write", { id: t.id, data: d }).catch(() => {});
+  });
+  term.onResize(({ cols, rows }) => rt.running && invoke("pty_resize", { id: s.id, cols, rows }).catch(() => {}));
+  term.attachCustomKeyEventHandler((e) => {
+    if (e.type !== "keydown") return true;
+    if (e.ctrlKey && e.shiftKey && e.code === "KeyC") {
+      navigator.clipboard.writeText(term.getSelection());
+      return false;
+    }
+    if (e.ctrlKey && e.shiftKey && e.code === "KeyV") {
+      navigator.clipboard.readText().then((t) => term.paste(t));
+      return false;
+    }
+    return !globalKey(e);
+  });
+  term.element?.addEventListener("contextmenu", (e) => e.shiftKey || paneMenu(e, s));
+  rt.term = term;
+  rt.fit = fit;
+  return term;
+}
+
+function disposeTerm(s: Session) {
+  const rt = RT.get(s.id);
+  if (!rt?.term) return;
+  rt.term.dispose();
+  rt.term = rt.fit = undefined;
+  placeholder(s);
+}
+
+const fitTimers = new Map<string, number>();
+function fitSoon(id: string) {
+  clearTimeout(fitTimers.get(id));
+  fitTimers.set(id, window.setTimeout(() => {
+    const rt = RT.get(id);
+    if (rt?.fit && rt.body.clientWidth > 20 && rt.body.clientHeight > 20) {
+      try { rt.fit.fit(); } catch { /* not laid out yet */ }
+    }
+  }, 30));
+}
+
+async function start(s: Session, opts: { fresh?: boolean } = {}) {
+  const rt = ensureRuntime(s);
+  const profile = S.profiles.find((p) => p.id === s.profile);
+  const kind = s.profile === "shell" ? "shell" : s.profile === "attach" ? "attach" : "agent";
+  if (kind === "agent" && !profile) return toast(`${s.name}: unknown profile "${s.profile}"`);
+  if (s.hibernated) (s.hibernated = false), save();
+  const term = ensureTerm(s);
+  fitSoon(s.id);
+  await new Promise((r) => setTimeout(r, 40));
+  const chan = new Channel<string>();
+  chan.onmessage = (d) => {
+    term.write(d);
+    rt.lastOut = Date.now();
+  };
+  rt.status = "starting";
+  try {
+    const res = await invoke<{ pid?: number; sessionId?: string; mode: string; command: string; tmuxName?: string }>("pty_spawn", {
+      req: {
+        id: s.id, kind, profile, name: s.name, agent: s.agent, cwd: s.cwd || HOME, args: s.args,
+        sessionId: s.sessionId, launchedBefore: !!s.launchedBefore, fresh: !!opts.fresh,
+        startup: s.startup, tmuxName: s.tmuxName, env: {}, cols: term.cols, rows: term.rows,
+      },
+      settings: S.settings,
+      onData: chan,
+    });
+    rt.running = true;
+    rt.mode = res.mode;
+    rt.status = "busy";
+    if (res.sessionId) s.sessionId = res.sessionId;
+    if (res.tmuxName) s.tmuxName = res.tmuxName;
+    s.launchedBefore = true;
+    save();
+    renderAll();
+    // Jobs / rooms only matter when the agent didn't come back with its memory.
+    if (kind === "agent" && res.mode !== "reattach") afterStart(s, res.mode);
+  } catch (e) {
+    rt.status = "exited";
+    term.writeln(`\r\n\x1b[31m[agentdeck] failed to start: ${e}\x1b[0m`);
+    renderAll();
+  }
+}
+
+/** Wait until the agent's TUI has drawn and gone quiet. */
+async function waitReady(id: string, quietMs = 1500, maxMs = 25000) {
+  const t0 = Date.now();
+  while (Date.now() - t0 < maxMs) {
+    await new Promise((r) => setTimeout(r, 300));
+    const rt = RT.get(id);
+    if (!rt?.running) return false;
+    if (rt.lastOut && Date.now() - rt.lastOut > quietMs) return true;
+  }
+  return true;
+}
+
+async function afterStart(s: Session, mode: string) {
+  const fresh = mode === "new";
+  const rooms = S.settings.autoJoinRooms || fresh ? s.rooms : [];
+  if (!(fresh && s.job) && !rooms.length) return;
+  if (!(await waitReady(s.id))) return;
+  if (fresh && s.job) await typeInto(s, s.job, true);
+  for (const r of rooms) {
+    await waitReady(s.id, 1500, 60000);
+    await typeInto(s, S.settings.joinTemplate.replace("{room}", r), true);
+  }
+}
+
+/** Type text into a session and (optionally) press Enter separately, so TUIs
+ *  don't treat the newline as part of a paste. */
+async function typeInto(s: Session, text: string, submit: boolean) {
+  if (!RT.get(s.id)?.running) return;
+  if (text) await invoke("pty_write", { id: s.id, data: text });
+  if (submit) {
+    await new Promise((r) => setTimeout(r, 120));
+    await invoke("pty_write", { id: s.id, data: "\r" });
+  }
+}
+
+async function stop(s: Session, terminate: boolean) {
+  const rt = RT.get(s.id);
+  await invoke("pty_kill", { id: s.id, terminate, tmuxName: s.tmuxName, tmuxSocket: S.settings.tmuxSocket });
+  if (rt) {
+    rt.running = false;
+    rt.status = s.hibernated ? "hibernated" : "stopped";
+    rt.live = undefined;
+  }
+  disposeTerm(s);
+  renderAll();
+}
+
+/** Free the agent's memory; its conversation is on disk and resumes on ▶. */
+async function hibernate(s: Session) {
+  if (s.profile === "shell" || s.profile === "attach") return;
+  s.hibernated = true;
+  save();
+  await stop(s, true);
+}
+
+async function restart(s: Session, fresh = false) {
+  await stop(s, true);
+  await start(s, { fresh });
+}
+
+/** Bring every autostart session back — the whole point of the app. */
+async function restoreAll(onlyWs?: string) {
+  const list = S.workspaces.flatMap((w) => (onlyWs && w.id !== onlyWs ? [] : inWs(w.id))).filter((s) => s.autostart && !s.hibernated);
+  let n = 0;
+  for (const s of list) {
+    if (RT.get(s.id)?.running) continue;
+    ensureRuntime(s);
+    renderStage();
+    start(s);
+    n++;
+    await new Promise((r) => setTimeout(r, S.settings.staggerMs));
+  }
+  toast(`restored ${n} session${n === 1 ? "" : "s"}`);
+}
+
+// ---------------------------------------------------------------- live status
+
+listen<LiveAgent[]>("agent-info", (ev) => {
+  let dirty = false;
+  for (const li of ev.payload) {
+    const s = sess(li.id), rt = RT.get(li.id);
+    if (!s || !rt) continue;
+    rt.live = li;
+    if (li.sessionId && li.sessionId !== s.sessionId) {
+      s.sessionId = li.sessionId; // e.g. after /clear — resume the *current* conversation next time
+      save();
+    }
+  }
+  for (const [id, rt] of RT) {
+    if (!rt.running) continue;
+    const was = rt.status;
+    const st = rt.live?.status;
+    rt.status = st === "busy" || st === "idle" ? st : Date.now() - rt.lastOut < 2500 ? "busy" : "idle";
+    if (was === "busy" && rt.status === "idle" && id !== focusedId) rt.attention = true;
+    if (was !== rt.status) (dirty = true), (rt.idleSince = Date.now());
+  }
+  renderMem();
+  if (dirty) renderSidebar(), renderHeads();
+});
+
+// Activity-based status for agents with no status file (everything but claude).
+setInterval(() => {
+  let dirty = false;
+  for (const [id, rt] of RT) {
+    if (!rt.running || rt.live?.status) continue;
+    const st = Date.now() - rt.lastOut < 2500 ? "busy" : "idle";
+    if (st !== rt.status) {
+      if (rt.status === "busy" && st === "idle" && id !== focusedId) rt.attention = true;
+      rt.status = st;
+      rt.idleSince = Date.now();
+      dirty = true;
+    }
+  }
+  if (dirty) renderSidebar(), renderHeads();
+}, 1000);
+
+// Optional auto-hibernate of long-idle, unfocused agents.
+setInterval(() => {
+  const min = S.settings.autoHibernateMin;
+  if (!min) return;
+  for (const [id, rt] of RT) {
+    const s = sess(id);
+    if (s && rt.running && rt.status === "idle" && id !== focusedId && rt.idleSince && Date.now() - rt.idleSince > min * 60000) hibernate(s);
+  }
+}, 30000);
+
+const fmtMem = (kb?: number) => (kb == null ? "" : kb > 1048576 ? `${(kb / 1048576).toFixed(1)}G` : `${Math.round(kb / 1024)}M`);
+function renderMem() {
+  let tot = 0;
+  for (const rt of RT.values()) tot += rt.running ? rt.live?.rssKb ?? 0 : 0;
+  const el = document.getElementById("memtotal");
+  if (el) el.textContent = `agents: ${fmtMem(tot)}`;
+}
+
+listen<{ id: string; code?: number }>("pty-exit", (ev) => {
+  const rt = RT.get(ev.payload.id);
+  if (!rt) return;
+  rt.running = false;
+  rt.status = "exited";
+  rt.live = undefined;
+  // keep the dead terminal visible so the last output can be read; ▶ restarts
+  rt.term?.writeln(`\r\n\x1b[33m[agentdeck] process exited (${ev.payload.code ?? "?"}) — ▶ to restart\x1b[0m`);
+  renderAll();
+});
+
+// ---------------------------------------------------------------- focus / selection
+
+function setFocus(id: string) {
+  const s = sess(id);
+  if (!s) return;
+  focusedId = id;
+  lastFocus.set(s.workspaceId, id);
+  const rt = RT.get(id);
+  if (rt) rt.attention = false;
+  if (S.activeWorkspace !== s.workspaceId) {
+    S.activeWorkspace = s.workspaceId;
+    zoomedId = undefined;
+    save();
+    renderStage();
+  }
+  if (S.ui.broadcast !== "off") renderHeads();
+  document.querySelectorAll(".pane").forEach((p) => p.classList.toggle("focused", (p as HTMLElement).dataset.id === id));
+  rt?.term?.focus();
+  renderSidebar();
+}
+
+/** Terminator-style broadcast: keystrokes in one pane go to every pane in scope. */
+function broadcastTargets(src: Session): Session[] {
+  const b = S.ui.broadcast;
+  const pool = b === "off" ? [src]
+    : b === "group" ? S.sessions.filter((x) => x.workspaceId === src.workspaceId && x.group === src.group)
+    : b === "workspace" ? inWs(src.workspaceId)
+    : S.sessions;
+  return pool.filter((x) => x.id === src.id || RT.get(x.id)?.running);
+}
+
+function setBroadcast(b: Broadcast) {
+  S.ui.broadcast = b;
+  save();
+  renderToolbar();
+  renderHeads();
+  document.body.classList.toggle("broadcasting", b !== "off");
+  toast(b === "off" ? "broadcast off" : `broadcasting keystrokes → ${b}`);
+}
+
+function moveTo(s: Session, wid: string, near?: string) {
+  const from = ws(s.workspaceId);
+  if (from) from.layout = L.remove(from.layout, s.id);
+  s.workspaceId = wid;
+  const to = ws(wid);
+  if (to) to.layout = L.split(to.layout, near, s.id, "row");
+}
+
+function targets(t: Target): Session[] {
+  const f = sess(focusedId);
+  switch (t) {
+    case "focused": return f ? [f] : [];
+    case "selected": return S.sessions.filter((s) => selected.has(s.id));
+    case "group": return f ? S.sessions.filter((s) => s.workspaceId === f.workspaceId && s.group === f.group) : [];
+    case "workspace": return inWs(S.activeWorkspace || "");
+    case "all": return S.sessions;
+  }
+}
+
+// ---------------------------------------------------------------- rendering
+
+const sidebar = document.getElementById("sidebar")!;
+const stage = document.getElementById("stage")!;
+const toolbar = document.getElementById("toolbar")!;
+
+function renderAll() {
+  renderSidebar();
+  renderStage();
+  renderToolbar();
+}
+
+function dot(id: string) {
+  const rt = RT.get(id);
+  const st = rt?.status ?? "stopped";
+  return h("span", { class: `dot ${st} ${rt?.attention ? "attention" : ""}`, title: st + (rt?.mode ? ` (${rt.mode})` : "") });
+}
+
+function renderSidebar() {
+  renderTabs();
+  sidebar.replaceChildren(
+    h("div", { class: "brand" }, ["AgentDeck ", h("span", { id: "memtotal", class: "mem", title: "resident memory of all running agents" })]),
+    h("div", { class: "actions" }, [
+      h("button", { onclick: () => editSession() }, ["+ Agent"]),
+      h("button", { onclick: () => restoreAll(), title: "Start every autostart session" }, ["⟳ Restore all"]),
+      h("button", { onclick: importDialog }, ["Import"]),
+      h("button", { onclick: settingsDialog, title: "Settings" }, ["⚙"]),
+    ]),
+    ...S.workspaces.map((w, wi) => {
+      const list = inWs(w.id);
+      const groups = [...new Set(list.map((s) => s.group || ""))];
+      const running = list.filter((s) => RT.get(s.id)?.running).length;
+      return h("div", { class: `ws ${w.id === S.activeWorkspace ? "active" : ""}` }, [
+        h("div", { class: "ws-head", onclick: () => activate(w.id), ondblclick: () => renameWorkspace(w), oncontextmenu: (e: MouseEvent) => wsMenu(e, w) }, [
+          h("span", { class: "ws-key" }, [wi < 9 ? `${wi + 1}` : ""]),
+          h("span", { class: "ws-name" }, [w.name]),
+          h("span", { class: "ws-count" }, [`${running}/${list.length}`]),
+        ]),
+        ...groups.map((g) =>
+          h("div", { class: "grp" }, [
+            g ? h("div", { class: "grp-name", onclick: () => (list.filter((s) => s.group === g).forEach((s) => selected.add(s.id)), renderSidebar()), title: "click: select whole group" }, [g]) : "",
+            ...list.filter((s) => (s.group || "") === g).map((s) =>
+              h("div", { class: `row ${s.id === focusedId ? "focused" : ""}`, onclick: () => setFocus(s.id), oncontextmenu: (e: MouseEvent) => sessMenu(e, s) }, [
+                h("input", { type: "checkbox", checked: selected.has(s.id), onclick: (e: Event) => { e.stopPropagation(); (e.target as HTMLInputElement).checked ? selected.add(s.id) : selected.delete(s.id); } }),
+                dot(s.id),
+                h("span", { class: "nm", title: `${handle(s)}\n${s.cwd}\n${s.profile} ${s.sessionId ?? ""}` }, [s.hibernated ? `💤 ${s.name}` : s.name]),
+                h("span", { class: "mem" }, [fmtMem(RT.get(s.id)?.running ? RT.get(s.id)?.live?.rssKb : undefined)]),
+                h("span", { class: "badge" }, [s.profile]),
+              ]),
+            ),
+          ]),
+        ),
+      ]);
+    }),
+    h("button", { class: "add-ws", onclick: addWorkspace }, ["+ workspace"]),
+  );
+}
+
+const wsEls = new Map<string, HTMLElement>();
+const tabsEl = h("nav", { id: "tabs" });
+const areaEl = h("div", { id: "wsarea" });
+stage.append(tabsEl, areaEl);
+
+function renderTabs() {
+  tabsEl.replaceChildren(
+    h("button", { class: "tb-side", title: "toggle sidebar (Ctrl+Shift+B)", onclick: toggleSidebar }, ["☰"]),
+    ...S.workspaces.map((w, i) => {
+      const list = inWs(w.id);
+      const busy = list.filter((x) => RT.get(x.id)?.status === "busy").length;
+      const att = list.some((x) => RT.get(x.id)?.attention);
+      const t = h("div", {
+        class: `tab ${w.id === S.activeWorkspace ? "active" : ""} ${att ? "attention" : ""}`,
+        onclick: () => activate(w.id), ondblclick: () => renameWorkspace(w), oncontextmenu: (e: MouseEvent) => wsMenu(e, w),
+        title: `Ctrl+Alt+${i + 1}`,
+      }, [w.name, h("span", { class: "tab-n" }, [busy ? `${busy}⚡/${list.length}` : `${list.length}`])]);
+      t.addEventListener("dragover", (e) => e.preventDefault());
+      t.addEventListener("drop", (e) => {
+        const x = sess(e.dataTransfer!.getData("text/agentdeck"));
+        if (x && x.workspaceId !== w.id) (moveTo(x, w.id), save(), renderAll());
+      });
+      return t;
+    }),
+    h("button", { class: "tab-add", title: "new tab (Ctrl+Shift+T)", onclick: addWorkspace }, ["+"]),
+  );
+}
+
+function activate(wid: string) {
+  if (S.activeWorkspace === wid) return;
+  S.activeWorkspace = wid;
+  zoomedId = undefined;
+  save();
+  renderAll();
+  const f = inWs(wid).find((x) => x.id === lastFocus.get(wid)) || inWs(wid)[0];
+  if (f) setFocus(f.id);
+}
+const lastFocus = new Map<string, string>();
+
+function toggleSidebar() {
+  S.ui.sidebar = !S.ui.sidebar;
+  document.body.classList.toggle("no-sidebar", !S.ui.sidebar);
+  save();
+  for (const id of RT.keys()) fitSoon(id);
+}
+
+function renderStage() {
+  renderTabs();
+  for (const w of S.workspaces) {
+    let el = wsEls.get(w.id);
+    if (!el) {
+      el = h("div", { class: "ws-view" });
+      wsEls.set(w.id, el);
+      areaEl.appendChild(el);
+    }
+    const list = inWs(w.id);
+    list.forEach(ensureRuntime);
+    w.layout = L.reconcile(w.layout, list.map((x) => x.id));
+    const active = w.id === S.activeWorkspace;
+    el.classList.toggle("active", active);
+    const tree = zoomedId && active && list.some((x) => x.id === zoomedId) ? L.leaf(zoomedId) : w.layout;
+    if (tree) L.render(el, tree, (sid) => RT.get(sid)?.pane, () => (save(), RT.forEach((_, id) => fitSoon(id))));
+    else el.replaceChildren(h("div", { class: "empty" }, [
+      h("p", {}, [`${w.name} is empty.`]),
+      h("button", { onclick: () => editSession(undefined, w.id) }, ["+ Agent"]), " ",
+      h("button", { onclick: () => newShell(undefined, "row", w.id) }, ["+ Shell"]), " ",
+      h("button", { onclick: () => restoreAll(w.id) }, ["⟳ Restore this tab"]),
+    ]));
+  }
+  for (const [id, el] of wsEls) if (!ws(id)) (el.remove(), wsEls.delete(id));
+  for (const [id, rt] of RT) if (!sess(id)) (rt.term?.dispose(), rt.pane.remove(), RT.delete(id));
+  renderHeads();
+  for (const id of RT.keys()) fitSoon(id);
+  if (focusedId) document.querySelector(`.pane[data-id="${focusedId}"]`)?.classList.add("focused");
+}
+
+/** Terminator Ctrl+Shift+O / Ctrl+Shift+E: split the focused pane with a shell in the same dir. */
+function newShell(at: string | undefined, dir: "row" | "column", wid?: string) {
+  const base = sess(at);
+  const w = wid || base?.workspaceId || S.activeWorkspace!;
+  const n = S.sessions.filter((x) => x.profile === "shell").length + 1;
+  const s: Session = {
+    id: uid("s"), name: `${base ? base.name : "shell"}-sh${n}`, profile: "shell", workspaceId: w, group: base?.group || "",
+    cwd: base?.cwd || HOME, args: [], autostart: true, rooms: [], order: Date.now(),
+  };
+  S.sessions.push(s);
+  const ww = ws(w)!;
+  ww.layout = L.split(ww.layout, at, s.id, dir);
+  save();
+  renderAll();
+  start(s).then(() => setFocus(s.id));
+}
+
+async function closePane(s: Session) {
+  if (s.profile !== "shell" && (await ask(`Close agent "${s.name}"? It is stopped and removed from the deck (its conversation stays on disk). Type yes`, "")) !== "yes") return;
+  await stop(s, true);
+  const w = ws(s.workspaceId);
+  if (w) w.layout = L.remove(w.layout, s.id);
+  S.sessions = S.sessions.filter((x) => x.id !== s.id);
+  const next = w && L.leaves(w.layout)[0];
+  save();
+  renderAll();
+  if (next) setFocus(next);
+}
+
+/** Alt+Arrow: move focus to the nearest visible pane in that direction. */
+function focusDir(dx: number, dy: number) {
+  const cur = RT.get(focusedId || "")?.pane.getBoundingClientRect();
+  if (!cur) return;
+  const cx = cur.left + cur.width / 2, cy = cur.top + cur.height / 2;
+  let best: [number, string] | undefined;
+  for (const s of inWs(S.activeWorkspace!)) {
+    const r = RT.get(s.id)?.pane;
+    if (!r || s.id === focusedId || !r.isConnected) continue;
+    const b = r.getBoundingClientRect();
+    const x = b.left + b.width / 2, y = b.top + b.height / 2;
+    const along = (x - cx) * dx + (y - cy) * dy;
+    if (along <= 5) continue;
+    const across = Math.abs((x - cx) * dy) + Math.abs((y - cy) * dx);
+    const score = along + across * 2;
+    if (!best || score < best[0]) best = [score, s.id];
+  }
+  if (best) setFocus(best[1]);
+}
+
+function renderHeads() {
+  for (const [id, rt] of RT) {
+    const s = sess(id);
+    if (!s) continue;
+    const head = rt.pane.querySelector(".pane-head")!;
+    head.replaceChildren(
+      dot(id),
+      h("span", { class: "pn", ondblclick: () => editSession(s) }, [s.name]),
+      s.agent && s.agent !== s.name ? h("span", { class: "ph" }, [`@${s.agent}`]) : "",
+      s.group ? h("span", { class: "pg" }, [s.group]) : "",
+      h("span", { class: "pm" }, [`${s.profile}${rt.mode ? " · " + rt.mode : ""}`]),
+      S.ui.broadcast !== "off" && focusedId && broadcastTargets(sess(focusedId)!).some((x) => x.id === id) ? h("span", { class: "bc", title: `broadcast: ${S.ui.broadcast}` }, ["📡"]) : "",
+      h("span", { class: "sp" }),
+      rt.running && rt.live?.rssKb ? h("span", { class: "mem" }, [fmtMem(rt.live.rssKb)]) : "",
+      rt.running && s.profile !== "shell" && s.profile !== "attach" ? h("button", { title: "hibernate: stop & free memory, resume later", onclick: () => hibernate(s) }, ["💤"]) : "",
+      h("button", { title: "zoom (Ctrl+Shift+Z)", onclick: () => toggleZoom(id) }, [zoomedId === id ? "▣" : "⤢"]),
+      rt.running
+        ? h("button", { title: "restart", onclick: () => restart(s) }, ["↻"])
+        : h("button", { title: "start", onclick: () => start(s) }, ["▶"]),
+      h("button", { title: "menu", onclick: (e: MouseEvent) => sessMenu(e, s) }, ["⋯"]),
+    );
+  }
+}
+
+function toggleZoom(id: string) {
+  zoomedId = zoomedId === id ? undefined : id;
+  renderStage();
+  setFocus(id);
+}
+
+// ---------------------------------------------------------------- floating command bar
+
+function renderToolbar() {
+  const u = S.ui;
+  if (u.toolbarX < 0) (u.toolbarX = window.innerWidth - 560), (u.toolbarY = 12);
+  toolbar.style.left = `${Math.min(u.toolbarX, window.innerWidth - 80)}px`;
+  toolbar.style.top = `${Math.min(u.toolbarY, window.innerHeight - 40)}px`;
+  const grip = h("span", { class: "grip", title: "drag" }, ["⠿"]);
+  grip.addEventListener("mousedown", (e) => {
+    const ox = e.clientX - u.toolbarX, oy = e.clientY - u.toolbarY;
+    const mv = (m: MouseEvent) => { u.toolbarX = m.clientX - ox; u.toolbarY = m.clientY - oy; toolbar.style.left = `${u.toolbarX}px`; toolbar.style.top = `${u.toolbarY}px`; };
+    const up = () => { removeEventListener("mousemove", mv); removeEventListener("mouseup", up); save(); };
+    addEventListener("mousemove", mv);
+    addEventListener("mouseup", up);
+  });
+  const sel = h("select", { onchange: (e: Event) => { u.toolbarTarget = (e.target as HTMLSelectElement).value as Target; save(); } },
+    (["focused", "selected", "group", "workspace", "all"] as Target[]).map((t) => h("option", { value: t, selected: u.toolbarTarget === t }, [`→ ${t}`])));
+  const bc = h("select", { class: `bcast ${u.broadcast !== "off" ? "on" : ""}`, title: "broadcast keystrokes (Alt+A all · Alt+G group · Alt+O off)", onchange: (e: Event) => setBroadcast((e.target as HTMLSelectElement).value as Broadcast) },
+    (["off", "group", "workspace", "all"] as Broadcast[]).map((b) => h("option", { value: b, selected: u.broadcast === b }, [b === "off" ? "📡 off" : `📡 ${b}`])));
+  toolbar.replaceChildren(
+    grip,
+    h("button", { class: "collapse", onclick: () => { u.toolbarCollapsed = !u.toolbarCollapsed; save(); renderToolbar(); } }, [u.toolbarCollapsed ? "▸" : "▾"]),
+    ...(u.toolbarCollapsed ? [] : [
+      sel,
+      ...S.toolbar.map((b) => h("button", { onclick: () => runButton(b), title: b.text || b.action || "" }, [b.label])),
+      bc,
+      h("button", { class: "free", title: "type anything to the targets", onclick: () => runButton({ label: "Send", text: "{input}", ask: "Send to targets", submit: true }) }, ["✎"]),
+    ]),
+  );
+}
+
+async function runButton(b: ToolButton) {
+  const list = targets(b.target || S.ui.toolbarTarget).filter((s) => RT.get(s.id)?.running);
+  if (!list.length) return toast("no running target sessions");
+  let input = "";
+  if (b.text.includes("{input}")) {
+    const v = await ask(b.ask || b.label, `${list.length} target${list.length > 1 ? "s" : ""}: ${list.map((s) => s.name).join(", ")}`);
+    if (v == null) return;
+    input = v;
+  }
+  for (const s of list) {
+    if (b.action === "interrupt") await invoke("pty_write", { id: s.id, data: "\x1b" });
+    else if (b.action === "rejoin-rooms") {
+      for (const r of s.rooms) await typeInto(s, S.settings.joinTemplate.replace("{room}", r), true), await waitReady(s.id, 1200, 30000);
+    } else {
+      const text = b.text.replace(/\{input\}/g, input).replace(/\{name\}/g, s.name).replace(/\{agent\}/g, handle(s)).replace(/\{group\}/g, s.group);
+      await typeInto(s, text, b.submit);
+    }
+    await new Promise((r) => setTimeout(r, 150));
+  }
+  RT.get(focusedId || "")?.term?.focus();
+}
+
+// ---------------------------------------------------------------- menus & dialogs
+
+function menu(e: MouseEvent, items: [string, () => void][]) {
+  e.preventDefault();
+  e.stopPropagation();
+  document.querySelector(".menu")?.remove();
+  const m = h("div", { class: "menu" }, items.map(([l, f]) => l === "-" ? h("hr") : h("div", { class: "mi", onclick: () => { m.remove(); f(); } }, [l])));
+  m.style.left = `${Math.min(e.clientX, innerWidth - 220)}px`;
+  m.style.top = `${Math.min(e.clientY, innerHeight - items.length * 28)}px`;
+  document.body.appendChild(m);
+  setTimeout(() => addEventListener("mousedown", function off(ev) { if (!m.contains(ev.target as Node)) (m.remove(), removeEventListener("mousedown", off)); }), 0);
+}
+
+function sessMenu(e: MouseEvent, s: Session) {
+  const running = RT.get(s.id)?.running;
+  menu(e, [
+    ["Edit…", () => editSession(s)],
+    [running ? "Restart (resume)" : "Start", () => (running ? restart(s) : start(s))],
+    ["Restart fresh (new conversation)", () => restart(s, true)],
+    ...(running && s.profile !== "shell" ? [["💤 Hibernate (free memory)", () => hibernate(s)] as [string, () => void]] : []),
+    ...(S.settings.backend === "tmux" && running ? [["Detach view (agent keeps running)", () => stop(s, false)] as [string, () => void]] : []),
+    ["Stop", () => stop(s, true)],
+    ["-", () => {}],
+    ["Split ⇣ shell (Ctrl+Shift+O)", () => newShell(s.id, "column")],
+    ["Split ⇢ shell (Ctrl+Shift+E)", () => newShell(s.id, "row")],
+    ["Split ⇢ new agent…", () => editSession(undefined, s.workspaceId, { at: s.id, dir: "row" })],
+    ["-", () => {}],
+    ...S.workspaces.filter((w) => w.id !== s.workspaceId).map((w) => [`Move to tab ${w.name}`, () => { moveTo(s, w.id); save(); renderAll(); }] as [string, () => void]),
+    ["Copy session id", () => navigator.clipboard.writeText(s.sessionId || "")],
+    ["-", () => {}],
+    ["Close pane / remove (Ctrl+Shift+W)", () => closePane(s)],
+  ]);
+}
+const paneMenu = sessMenu;
+
+function wsMenu(e: MouseEvent, w: Workspace) {
+  menu(e, [
+    ["Restore this workspace", () => restoreAll(w.id)],
+    ["Rename…", () => renameWorkspace(w)],
+    ["Re-tile as grid", () => { w.layout = L.gridOf(inWs(w.id).map((x) => x.id)); save(); renderStage(); }],
+    ["Close all shells", () => inWs(w.id).filter((x) => x.profile === "shell").forEach(closePane)],
+    ["💤 Hibernate all idle agents in tab", () => inWs(w.id).filter((x) => RT.get(x.id)?.status === "idle").forEach(hibernate)],
+    ["Delete (must be empty)", () => {
+      if (inWs(w.id).length) return toast("move or remove its sessions first");
+      S.workspaces = S.workspaces.filter((x) => x.id !== w.id);
+      if (S.activeWorkspace === w.id) S.activeWorkspace = S.workspaces[0]?.id;
+      save();
+      renderAll();
+    }],
+  ]);
+}
+
+async function renameWorkspace(w: Workspace) {
+  const v = await ask("Workspace name", "", w.name);
+  if (v) (w.name = v), save(), renderAll();
+}
+
+async function addWorkspace() {
+  const v = await ask("New workspace", "e.g. ASX, US, FX, Crypto…");
+  if (!v) return;
+  const w = { id: uid("ws"), name: v, cols: 0 };
+  S.workspaces.push(w);
+  S.activeWorkspace = w.id;
+  save();
+  renderAll();
+}
+
+function editSession(s?: Session, wsId?: string, place?: { at: string; dir: "row" | "column" }) {
+  const isNew = !s;
+  const cur: Session = s ?? {
+    id: uid("s"), name: "", profile: "claude", workspaceId: wsId || S.activeWorkspace || S.workspaces[0].id,
+    group: "", cwd: HOME, args: [], autostart: true, rooms: [], order: Date.now(),
+  };
+  const f = {
+    name: h("input", { value: cur.name, placeholder: "e.g. trader-asx" }) as HTMLInputElement,
+    agent: h("input", { value: cur.agent || "", placeholder: "Parley handle (defaults to name), e.g. work3-agent-asx#1" }) as HTMLInputElement,
+    profile: h("select", {}, [...S.profiles.map((p) => h("option", { value: p.id, selected: p.id === cur.profile }, [p.label])), h("option", { value: "shell", selected: cur.profile === "shell" }, ["Plain shell"])]) as HTMLSelectElement,
+    ws: h("select", {}, S.workspaces.map((w) => h("option", { value: w.id, selected: w.id === cur.workspaceId }, [w.name]))) as HTMLSelectElement,
+    group: h("input", { value: cur.group, placeholder: "optional group within the workspace" }) as HTMLInputElement,
+    cwd: h("input", { value: cur.cwd }) as HTMLInputElement,
+    args: h("input", { value: cur.args.join(" "), placeholder: "extra args, e.g. --dangerously-skip-permissions" }) as HTMLInputElement,
+    sid: h("input", { value: cur.sessionId || "", placeholder: "agent session id (auto)" }) as HTMLInputElement,
+    rooms: h("input", { value: cur.rooms.join(", "), placeholder: "Parley rooms, comma separated" }) as HTMLInputElement,
+    job: h("textarea", { rows: 4, placeholder: "Role brief, sent only when this agent has to start a NEW conversation. e.g. You are the ASX trader…" }, [cur.job || ""]) as HTMLTextAreaElement,
+    auto: h("input", { type: "checkbox", checked: cur.autostart }) as HTMLInputElement,
+  };
+  const row = (l: string, el: HTMLElement) => h("label", { class: "fr" }, [h("span", {}, [l]), el]);
+  modal(isNew ? "New agent" : `Edit ${cur.name}`, [
+    row("Name", f.name), row("Parley handle", f.agent), row("Agent", f.profile), row("Workspace", f.ws), row("Group", f.group),
+    row("Directory", f.cwd), row("Args", f.args), row("Session id", f.sid), row("Rooms", f.rooms), row("Job", f.job), row("Restore on launch", f.auto),
+  ], async () => {
+    const name = f.name.value.trim();
+    if (!name) return toast("name required"), false;
+    const renamed = !isNew && name !== cur.name;
+    if (!isNew && f.ws.value !== cur.workspaceId) { const from = ws(cur.workspaceId); if (from) from.layout = L.remove(from.layout, cur.id); }
+    Object.assign(cur, {
+      name, agent: f.agent.value.trim() || undefined, profile: f.profile.value, workspaceId: f.ws.value, group: f.group.value.trim(),
+      cwd: f.cwd.value.trim() || HOME, args: f.args.value.trim() ? f.args.value.trim().split(/\s+/) : [],
+      sessionId: f.sid.value.trim() || undefined, rooms: f.rooms.value.split(",").map((x) => x.trim()).filter(Boolean),
+      job: f.job.value.trim() || undefined, autostart: f.auto.checked,
+    });
+    if (renamed && cur.tmuxName)
+      cur.tmuxName = await invoke<string>("tmux_rename", { old: cur.tmuxName, new: `ad-${name}`, tmuxSocket: S.settings.tmuxSocket });
+    if (isNew) {
+      S.sessions.push(cur);
+      const w = ws(cur.workspaceId)!;
+      w.layout = L.split(w.layout, place?.at ?? (sess(focusedId)?.workspaceId === w.id ? focusedId : undefined), cur.id, place?.dir ?? "row");
+    } else if (cur.workspaceId !== (s as Session).workspaceId) { /* handled by reconcile */ }
+    save();
+    ensureRuntime(cur);
+    renderAll();
+    if (isNew) start(cur).then(() => setFocus(cur.id));
+    else if (renamed && RT.get(cur.id)?.running) toast("renamed — restart it so the agent picks up the new name/handle");
+    return true;
+  }, isNew ? "Create & start" : "Save");
+}
+
+async function importDialog() {
+  const [found, tmux] = await Promise.all([invoke<Imported[]>("import_running"), invoke<TmuxSession[]>("tmux_list", { tmuxSocket: S.settings.tmuxSocket })]);
+  const known = new Set(S.sessions.map((s) => s.sessionId).filter(Boolean));
+  const knownTmux = new Set(S.sessions.map((s) => s.tmuxName).filter(Boolean));
+  const rows = found.filter((f) => !f.sessionId || !known.has(f.sessionId)).map((f) => {
+    const name = f.agent || f.title || `${f.kind}-${f.pid}`;
+    return {
+      f,
+      on: h("input", { type: "checkbox", checked: true }) as HTMLInputElement,
+      name: h("input", { value: name }) as HTMLInputElement,
+      ws: h("input", { value: groupFromHandle(f.agent), title: "workspace (created if new)" }) as HTMLInputElement,
+    };
+  });
+  const trows = tmux.filter((t) => !t.agentdeckId && !knownTmux.has(t.name)).map((t) => ({ t, on: h("input", { type: "checkbox" }) as HTMLInputElement }));
+  modal("Import running agents", [
+    h("p", { class: "hint" }, ["Agents found running on this machine (e.g. in Terminator). Each becomes a deck entry that resumes the same conversation with the same name and handle. ",
+      h("b", {}, ["Close the originals before restoring"]), " so two processes don't share one conversation. Workspace defaults to the handle's group (work3-agent-", h("i", {}, ["trader"]), "#2 → trader)."]),
+    rows.length ? h("table", { class: "imp" }, [
+      h("tr", {}, ["", "name / handle", "workspace", "agent", "session", "dir", "args"].map((x) => h("th", {}, [x]))),
+      ...rows.map((r) => h("tr", {}, [h("td", {}, [r.on]), h("td", {}, [r.name]), h("td", {}, [r.ws]), h("td", {}, [r.f.kind]),
+        h("td", { class: "mono" }, [r.f.sessionId ? r.f.sessionId.slice(0, 8) : "— (will use continue)"]), h("td", { class: "mono" }, [r.f.cwd.replace(HOME, "~")]), h("td", { class: "mono" }, [r.f.args.join(" ")])])),
+    ]) : h("p", {}, ["No new running agents found."]),
+    trows.length ? h("div", {}, [h("h4", {}, ["Existing tmux sessions (attach as-is)"]),
+      ...trows.map((r) => h("label", { class: "fr" }, [r.on, h("span", { class: "mono" }, [`${r.t.name}  ${r.t.cwd.replace(HOME, "~")}${r.t.attached ? "  (attached elsewhere)" : ""}`])]))]) : "",
+  ], () => {
+    let n = 0;
+    const wsByName = (name: string) => {
+      let w = S.workspaces.find((x) => x.name.toLowerCase() === name.toLowerCase());
+      if (!w) (w = { id: uid("ws"), name, cols: 0 }), S.workspaces.push(w);
+      return w;
+    };
+    for (const r of rows) {
+      if (!r.on.checked) continue;
+      const w = wsByName(r.ws.value.trim() || "imported");
+      const name = r.name.value.trim();
+      S.sessions.push({
+        id: uid("s"), name, agent: r.f.agent || name, profile: S.profiles.some((p) => p.id === r.f.kind) ? r.f.kind : "shell",
+        workspaceId: w.id, group: "", cwd: r.f.cwd, args: r.f.args, sessionId: r.f.sessionId, launchedBefore: true,
+        autostart: true, rooms: [], order: n++, tmuxName: r.f.tmuxSession,
+      });
+    }
+    for (const r of trows) {
+      if (!r.on.checked) continue;
+      const w = wsByName("tmux");
+      S.sessions.push({ id: uid("s"), name: r.t.name, profile: "attach", workspaceId: w.id, group: "", cwd: r.t.cwd, args: [], tmuxName: r.t.name, autostart: true, rooms: [], order: n++ });
+    }
+    save();
+    renderAll();
+    toast(`imported ${n} — close the originals, then ⟳ Restore all`);
+    return true;
+  }, "Import");
+}
+
+function settingsDialog() {
+  const st = S.settings;
+  const be = h("select", {}, ["tmux", "pty"].map((b) => h("option", { value: b, selected: st.backend === b }, [b === "tmux" ? "tmux (agents survive app restart; ssh attach)" : "direct pty"]))) as HTMLSelectElement;
+  const sock = h("input", { value: st.tmuxSocket, placeholder: "tmux -L socket (empty = your default server)" }) as HTMLInputElement;
+  const restore = h("input", { type: "checkbox", checked: st.restoreOnLaunch }) as HTMLInputElement;
+  const autoJoin = h("input", { type: "checkbox", checked: st.autoJoinRooms }) as HTMLInputElement;
+  const stagger = h("input", { type: "number", value: String(st.staggerMs) }) as HTMLInputElement;
+  const font = h("input", { type: "number", value: String(st.fontSize) }) as HTMLInputElement;
+  const sb = h("input", { type: "number", value: String(st.scrollback) }) as HTMLInputElement;
+  const hib = h("input", { type: "number", value: String(st.autoHibernateMin), title: "0 = never" }) as HTMLInputElement;
+  const json = h("textarea", { rows: 16, class: "mono" }, [JSON.stringify({ profiles: S.profiles, toolbar: S.toolbar }, null, 2)]) as HTMLTextAreaElement;
+  const row = (l: string, el: HTMLElement) => h("label", { class: "fr" }, [h("span", {}, [l]), el]);
+  modal("Settings", [
+    row("Backend", be), row("tmux socket", sock), row("Restore on launch", restore), row("Stagger (ms)", stagger),
+    row("Re-join rooms on resume", autoJoin), row("Font size", font),
+    row("Scrollback lines", sb), row("Auto-hibernate idle (min)", hib),
+    h("p", { class: "hint" }, ["Agent profiles & command bar (placeholders: {sid} {name} {agent} {cwd} · {input} {room} {group})"]), json,
+  ], () => {
+    try {
+      const j = JSON.parse(json.value);
+      S.profiles = j.profiles;
+      S.toolbar = j.toolbar;
+    } catch (e) {
+      toast(`invalid JSON: ${e}`);
+      return false;
+    }
+    Object.assign(st, { backend: be.value, tmuxSocket: sock.value.trim(), restoreOnLaunch: restore.checked, autoJoinRooms: autoJoin.checked, staggerMs: +stagger.value || 400, fontSize: +font.value || 13,
+      scrollback: Math.max(100, +sb.value || 1500), autoHibernateMin: Math.max(0, +hib.value || 0) });
+    for (const rt of RT.values()) if (rt.term) (rt.term.options.fontSize = st.fontSize), (rt.term.options.scrollback = st.scrollback);
+    save();
+    renderAll();
+    return true;
+  });
+}
+
+// ---------------------------------------------------------------- keys
+
+/** Terminator-compatible keybindings (plus a few AgentDeck ones). */
+function globalKey(e: KeyboardEvent): boolean {
+  const cs = e.ctrlKey && e.shiftKey && !e.altKey;
+  const f = sess(focusedId);
+  const arrows: Record<string, [number, number]> = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
+  if (e.ctrlKey && e.altKey && /^Digit[1-9]$/.test(e.code)) {
+    const w = S.workspaces[+e.code.slice(5) - 1];
+    if (w) activate(w.id);
+    return true;
+  }
+  if (e.ctrlKey && !e.shiftKey && (e.code === "PageDown" || e.code === "PageUp")) {
+    const i = S.workspaces.findIndex((w) => w.id === S.activeWorkspace);
+    const n = S.workspaces[(i + (e.code === "PageDown" ? 1 : -1) + S.workspaces.length) % S.workspaces.length];
+    if (n) activate(n.id);
+    return true;
+  }
+  if (e.altKey && !e.ctrlKey && !e.shiftKey && arrows[e.code]) return focusDir(...arrows[e.code]), true;
+  if (e.altKey && !e.ctrlKey && !e.shiftKey && e.code === "KeyA") return setBroadcast("all"), true;
+  if (e.altKey && !e.ctrlKey && !e.shiftKey && e.code === "KeyG") return setBroadcast("group"), true;
+  if (e.altKey && !e.ctrlKey && !e.shiftKey && e.code === "KeyO") return setBroadcast("off"), true;
+  if (!cs) return false;
+  if (arrows[e.code] && f) {
+    const [dx, dy] = arrows[e.code];
+    L.resize(ws(f.workspaceId)?.layout, f.id, dx ? "row" : "column", (dx || dy) * 0.04);
+    save();
+    renderStage();
+    return true;
+  }
+  switch (e.code) {
+    case "KeyO": return newShell(focusedId, "column"), true;
+    case "KeyE": return newShell(focusedId, "row"), true;
+    case "KeyW": return f && closePane(f), true;
+    case "KeyT": return addWorkspace(), true;
+    case "KeyX": case "KeyZ": return focusedId && toggleZoom(focusedId), true;
+    case "KeyN": case "KeyP": {
+      const list = L.leaves(ws(S.activeWorkspace)?.layout);
+      const i = list.indexOf(focusedId || "");
+      const n = list[(i + (e.code === "KeyN" ? 1 : -1) + list.length) % list.length];
+      if (n) setFocus(n);
+      return true;
+    }
+    case "KeyA": return editSession(undefined, S.activeWorkspace, focusedId ? { at: focusedId, dir: "row" } : undefined), true;
+    case "KeyB": return toggleSidebar(), true;
+    case "KeyR": return restoreAll(S.activeWorkspace), true;
+  }
+  return false;
+}
+addEventListener("keydown", (e) => globalKey(e) && e.preventDefault());
+addEventListener("resize", () => renderToolbar());
+
+// ---------------------------------------------------------------- boot
+
+(async () => {
+  HOME = await invoke<string>("home_dir");
+  const saved = await invoke<AppState | null>("load_state").catch((e) => (toast(String(e)), null));
+  S = saved ? migrate(saved) : defaultState();
+  if (!ws(S.activeWorkspace)) S.activeWorkspace = S.workspaces[0].id;
+  document.body.classList.toggle("no-sidebar", !S.ui.sidebar);
+  document.body.classList.toggle("broadcasting", S.ui.broadcast !== "off");
+  for (const s of S.sessions) if (s.autostart) ensureRuntime(s);
+  renderAll();
+  if (S.settings.restoreOnLaunch && S.sessions.length) await restoreAll();
+  const first = inWs(S.activeWorkspace!)[0];
+  if (first) setFocus(first.id);
+})();

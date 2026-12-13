@@ -1,0 +1,100 @@
+import type { AppState, Profile, ToolButton } from "./types";
+
+/**
+ * Agent profiles: pure data, editable in Settings. Placeholders {sid} {name} {agent} {cwd}.
+ * Verified against: claude 2.1, codex 0.177, gemini, opencode, kimi, pi (see docs/ARCHITECTURE.md §4).
+ */
+export const DEFAULT_PROFILES: Profile[] = [
+  {
+    id: "claude", label: "Claude Code", command: "claude", args: [],
+    newArgs: ["--session-id", "{sid}", "-n", "{name}"],
+    resumeArgs: ["--resume", "{sid}", "-n", "{name}"],
+    resumeLastArgs: ["--continue", "-n", "{name}"],
+  },
+  {
+    id: "codex", label: "Codex", command: "codex", args: [],
+    newArgs: [],
+    resumeArgs: ["resume", "{sid}"],
+    resumeLastArgs: ["resume", "--last"],
+  },
+  {
+    id: "gemini", label: "Gemini CLI", command: "gemini", args: [],
+    newArgs: ["--session-id", "{sid}"],
+    resumeArgs: ["--resume", "{sid}"],
+    resumeLastArgs: ["--resume", "latest"],
+  },
+  {
+    id: "opencode", label: "opencode", command: "opencode", args: [],
+    newArgs: [], resumeArgs: ["--session", "{sid}"], resumeLastArgs: ["--continue"],
+  },
+  {
+    id: "kimi", label: "Kimi", command: "kimi", args: [],
+    newArgs: [], resumeArgs: ["--session", "{sid}"], resumeLastArgs: ["--continue"],
+  },
+  {
+    id: "pi", label: "pi", command: "pi", args: [],
+    newArgs: ["--session-id", "{sid}", "-n", "{name}"],
+    resumeArgs: ["--session-id", "{sid}", "-n", "{name}"],
+    resumeLastArgs: ["--continue"],
+  },
+  {
+    id: "aider", label: "aider", command: "aider", args: [],
+    newArgs: [], resumeArgs: [], resumeLastArgs: ["--restore-chat-history"],
+  },
+];
+
+/** Floating command bar. Parley slash commands first; edit freely in Settings. */
+export const DEFAULT_TOOLBAR: ToolButton[] = [
+  { label: "Join", text: "/join {input}", ask: "Room to join", submit: true },
+  { label: "Say", text: "/say {input}", ask: "room message…", submit: true },
+  { label: "Catch up", text: "/catchup", submit: true },
+  { label: "Rejoin rooms", text: "", action: "rejoin-rooms", submit: true },
+  { label: "Who am I", text: "Your Parley handle is {agent} and your name is {name}. Confirm in one line.", submit: true },
+  { label: "Continue", text: "continue", submit: true },
+  { label: "Esc", text: "", action: "interrupt", submit: false },
+];
+
+export function defaultState(): AppState {
+  return {
+    version: 1,
+    workspaces: [{ id: "ws-1", name: "Main", cols: 0 }],
+    sessions: [],
+    profiles: DEFAULT_PROFILES,
+    toolbar: DEFAULT_TOOLBAR,
+    settings: {
+      backend: "tmux",
+      tmuxSocket: "",
+      shell: "",
+      keepShell: true,
+      restoreOnLaunch: true,
+      staggerMs: 400,
+      autoJoinRooms: false,
+      joinTemplate: "/join {room}",
+      fontSize: 13,
+      scrollback: 1500,
+      autoHibernateMin: 0,
+      fontFamily: "'JetBrains Mono', 'DejaVu Sans Mono', monospace",
+    },
+    activeWorkspace: "ws-1",
+    ui: { toolbarX: -1, toolbarY: -1, toolbarTarget: "focused", toolbarCollapsed: false, broadcast: "off", sidebar: true },
+  };
+}
+
+/** Fill in fields added in newer versions without clobbering user edits. */
+export function migrate(s: Partial<AppState>): AppState {
+  const d = defaultState();
+  const out: AppState = { ...d, ...s, settings: { ...d.settings, ...(s.settings || {}) }, ui: { ...d.ui, ...(s.ui || {}) } } as AppState;
+  const have = new Set(out.profiles.map((p) => p.id));
+  for (const p of DEFAULT_PROFILES) if (!have.has(p.id)) out.profiles.push(p);
+  if (!out.workspaces.length) out.workspaces = d.workspaces;
+  out.sessions = out.sessions.map((x, i) => Object.assign({ rooms: [], args: [], autostart: true, order: i }, x));
+  return out;
+}
+
+/** "work3-agent-trader#2" -> "trader"; "alice" -> "alice". */
+export function groupFromHandle(h?: string): string {
+  if (!h) return "imported";
+  const base = h.replace(/#\d+$/, "");
+  const parts = base.split("-").filter(Boolean);
+  return parts[parts.length - 1] || "imported";
+}
