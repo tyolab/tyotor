@@ -1,0 +1,43 @@
+# Tyotor — Roadmap (borrowed features)
+
+Status legend: ☐ planned · ◐ in progress · ☑ done
+
+Ideas taken (as behaviour, not code) from terminals (Terminator, WezTerm, Ghostty, Kitty, iTerm2,
+Guake), launchers (VS Code, Warp, Raycast), and agent orchestrators (Claude Squad, Conductor,
+Crystal, vibe-kanban, ccusage). Ranked by value for a fleet of ~40 agents over ~10 projects.
+
+## Batch 1 — daily navigation & awareness (small, high value)
+
+| # | Feature | From | Design |
+|---|---|---|---|
+| 1 | ◐ **Command palette** `Ctrl+Shift+P` | VS Code / Warp | Fuzzy list of every agent (name, handle, project, status), workspace, project and action (restore, split, hibernate, watch, view mode…). Enter = jump (focuses the owning window) / run. Works across windows. |
+| 3 | ◐ **Scrollback search** `Ctrl+Shift+F` | Terminator / WezTerm | `@xterm/addon-search` (MIT). Small find bar in the pane header: next/prev, case toggle, match highlight. tmux-backed panes: falls back to tmux copy-mode search (`search-backward`). |
+| 5 | ◐ **"Needs you" detection** | Claude Squad / Conductor | Watch the visible screen of each running agent for prompts that wait on a human (Claude permission dialogs "Do you want to…", numbered choices, "(y/n)", Codex approval prompts). Status `waiting` (amber ⏳): pane border, sidebar, tab, desktop notification. Cleared when the screen changes. Rule set is data (settings) so other agents can be added. |
+| 7 | ◐ **Cost / token / context meters** | ccusage / `/cost` | Rust reads the agent's transcript usage records (Claude `message.usage`, Codex `token_count`) incrementally (tail offset per file). Per agent: tokens today, est. cost today (model price table in settings), context used % of window (last turn's input + cache tokens). Shown in pane header + sidebar tooltip + palette; totals per project. Warn at 80% context. |
+
+## Batch 2 — routines & overview
+
+| # | Feature | From | Design |
+|---|---|---|---|
+| 9 | ☐ **Scheduled prompts** | cron / Claude `/loop` | Per agent (or project/group): cron-like schedule + timezone (e.g. 09:45 Australia/Sydney Mon–Fri) + prompt. Delivered like watch-rooms: only when idle, never over a human typing, loop-guarded; missed runs logged, not stacked. Headless too (`tyotor restore` daemon mode) so it works with the GUI closed. |
+| 6 | ☐ **Mission control board** | vibe-kanban / Conductor | Full-window grid of cards (one per agent): status (busy/idle/waiting/asleep), last human prompt, last agent line, context %, cost today, unread rooms, project. Filters by workspace/project/status. Click → jump. Same data as a JSON endpoint for Reach's native view. |
+
+## Batch 3 — later
+
+| # | Feature | From | Notes |
+|---|---|---|---|
+| 2 | ☐ Search across all conversations | Warp / Raycast | full-text over transcripts (ripgrep-style), results → resume / jump. |
+| 4 | ☐ Drop-down quick terminal (global hotkey) | Guake / Ghostty | X11 global hotkey via the desktop's keyboard settings calling `tyotor --quick`. |
+| 8 | ☐ Output triggers (regex → notify / highlight / Parley) | iTerm2 | per project rules. |
+| 10 | ☐ Git worktree per coding agent + diff/merge panel | Claude Squad / Crystal | for repos with several agents (store-backend). |
+| 11 | ☐ Team templates ("new market") | Terminator layouts / tmuxinator | spawn agents with jobs, rooms, layout. |
+| 12 | ☐ Fork conversation (`--fork-session`) | Claude Code | sibling agent from a conversation. |
+| 13 | ☐ Multi-machine deck | — | agents on other boxes via Parley / tyoman. |
+| 14 | ☐ Session recording (asciinema) | asciinema | audit trail. |
+| 15 | ☐ Image paste into agents, OSC 52 clipboard | Ghostty / Kitty | |
+
+## Principles (unchanged)
+- Memory first: no per-agent polling loops; one Rust watcher; incremental file reads.
+- Never type into an agent that is busy or that a human is typing into.
+- Everything works across windows and, where it makes sense, headless.
+- Rules and price tables are data (settings), not code.
