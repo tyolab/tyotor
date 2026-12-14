@@ -216,3 +216,8 @@ body.tabview #stabs { display: flex; align-items: stretch; }
 .dot.waiting { background: var(--busy); box-shadow: 0 0 0 2px #f0b45a66; animation: pulse .7s infinite; }
 .pane.waiting { border-color: var(--busy) !important; box-shadow: inset 0 0 0 1px var(--busy); }
 .tab.waiting .tab-n { color: var(--busy); }
+
+/* meters */
+.meter { font-size: 10.5px; color: var(--dim); font-variant-numeric: tabular-nums; }
+.meter.warn { color: var(--busy); }
+.meter.crit { color: var(--bad); font-weight: 600; }

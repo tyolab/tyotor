@@ -172,6 +172,8 @@ export interface LiveAgent {
   cwd: string;
   /** resident memory of the agent's process tree, KiB */
   rssKb?: number;
+  /** token / cost / context meters from the agent's transcript */
+  usage?: { model: string; ctxTokens: number; ctxWindow: number; ctxPct: number; todayTokens: number; todayCost?: number | null };
 }
 
 export interface Imported {

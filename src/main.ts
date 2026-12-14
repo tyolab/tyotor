@@ -666,12 +666,29 @@ setInterval(() => {
   }
 }, 30000);
 
+const fmtTok = (n: number) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${Math.round(n / 1e3)}k` : `${n}`);
+/** "ctx 63% · ≈$4.20" chip for a pane header / tooltip text */
+function meter(rt?: Runtime, compact = false): HTMLElement | "" {
+  const u = rt?.running ? rt.live?.usage : undefined;
+  if (!u) return "";
+  const lvl = u.ctxPct >= 92 ? "crit" : u.ctxPct >= 80 ? "warn" : "";
+  if (compact && !lvl) return "";
+  const cost = u.todayCost == null ? "" : ` · ≈$${u.todayCost.toFixed(u.todayCost < 10 ? 2 : 0)}`;
+  return h("span", {
+    class: `meter ${lvl}`,
+    title: `${u.model}\ncontext ${fmtTok(u.ctxTokens)} / ${fmtTok(u.ctxWindow)} (${u.ctxPct.toFixed(0)}%)\ntoday ${fmtTok(u.todayTokens)} tokens incl. cache` +
+      (u.todayCost == null ? "\ncost: unknown model family (Settings → prices)" : `\n≈ $${u.todayCost.toFixed(2)} today (API-price estimate)`),
+  }, [compact ? `${u.ctxPct.toFixed(0)}%` : `ctx ${u.ctxPct.toFixed(0)}%${cost}`]);
+}
+
 const fmtMem = (kb?: number) => (kb == null ? "" : kb > 1048576 ? `${(kb / 1048576).toFixed(1)}G` : `${Math.round(kb / 1024)}M`);
 function renderMem() {
   let tot = 0;
   for (const rt of RT.values()) tot += rt.running ? rt.live?.rssKb ?? 0 : 0;
+  let cost = 0;
+  for (const rt of RT.values()) cost += rt.running ? rt.live?.usage?.todayCost ?? 0 : 0;
   const el = document.getElementById("memtotal");
-  if (el) el.textContent = `agents: ${fmtMem(tot)}`;
+  if (el) el.textContent = `agents: ${fmtMem(tot)}${cost ? ` · ≈$${cost.toFixed(0)} today` : ""}`;
 }
 
 listen<{ id: string; code?: number }>("pty-exit", (ev) => {
@@ -813,7 +830,8 @@ function paletteItems(): PItem[] {
   const items: PItem[] = [];
   for (const s of S.sessions) {
     const st = s.hibernated ? "asleep" : RT.get(s.id)?.status ?? (mine(s) ? "stopped" : "other window");
-    items.push({ kind: "agent", label: s.name, hint: `${handle(s)} · ${proj(s.projectId)?.name ?? ""} / ${ws(s.workspaceId)?.name ?? ""} · ${st}`, run: () => setFocus(s.id) });
+    const u = RT.get(s.id)?.live?.usage;
+    items.push({ kind: "agent", label: s.name, hint: `${handle(s)} · ${proj(s.projectId)?.name ?? ""} / ${ws(s.workspaceId)?.name ?? ""} · ${st}${u ? ` · ctx ${u.ctxPct.toFixed(0)}%` : ""}`, run: () => setFocus(s.id) });
   }
   for (const w of S.workspaces) items.push({ kind: "workspace", label: w.name, hint: `${inWs(w.id).length} agents`, run: () => activate(w.id) });
   for (const p of S.projects.filter((x) => !x.isDefault))
@@ -1386,6 +1404,7 @@ function sessionRowEl(s: Session): HTMLElement {
                   const ok = actualRooms(s).some((r) => r.conv === c);
                   return h("span", { class: `rdot ${ok ? "" : "missing"}`, style: `--rc:${roomColor(c)}`, title: `${c}${ok ? "" : " (intended, not joined)"}` });
                 }),
+                meter(RT.get(s.id), true),
                 h("span", { class: "mem" }, [fmtMem(RT.get(s.id)?.running ? RT.get(s.id)?.live?.rssKb : undefined)]),
                 h("span", { class: "badge" }, [s.profile]),
               ]));
@@ -1703,6 +1722,7 @@ function renderHeads() {
       h("span", { class: "pm" }, [`${s.profile}${rt.mode ? " · " + rt.mode : ""}`]),
       S.ui.broadcast !== "off" && focusedId && broadcastTargets(sess(focusedId)!).some((x) => x.id === id) ? h("span", { class: "bc", title: `broadcast: ${S.ui.broadcast}` }, ["📡"]) : "",
       h("span", { class: "sp" }),
+      meter(rt),
       rt.running && rt.live?.rssKb ? h("span", { class: "mem" }, [fmtMem(rt.live.rssKb)]) : "",
       s.profile !== "shell" && s.profile !== "attach"
         ? h("button", {

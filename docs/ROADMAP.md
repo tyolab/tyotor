@@ -10,10 +10,14 @@ Crystal, vibe-kanban, ccusage). Ranked by value for a fleet of ~40 agents over ~
 
 | # | Feature | From | Design |
 |---|---|---|---|
-| 1 | ◐ **Command palette** `Ctrl+Shift+P` | VS Code / Warp | Fuzzy list of every agent (name, handle, project, status), workspace, project and action (restore, split, hibernate, watch, view mode…). Enter = jump (focuses the owning window) / run. Works across windows. |
-| 3 | ◐ **Scrollback search** `Ctrl+Shift+F` | Terminator / WezTerm | `@xterm/addon-search` (MIT). Small find bar in the pane header: next/prev, case toggle, match highlight. tmux-backed panes: falls back to tmux copy-mode search (`search-backward`). |
-| 5 | ◐ **"Needs you" detection** | Claude Squad / Conductor | Watch the visible screen of each running agent for prompts that wait on a human (Claude permission dialogs "Do you want to…", numbered choices, "(y/n)", Codex approval prompts). Status `waiting` (amber ⏳): pane border, sidebar, tab, desktop notification. Cleared when the screen changes. Rule set is data (settings) so other agents can be added. |
-| 7 | ◐ **Cost / token / context meters** | ccusage / `/cost` | Rust reads the agent's transcript usage records (Claude `message.usage`, Codex `token_count`) incrementally (tail offset per file). Per agent: tokens today, est. cost today (model price table in settings), context used % of window (last turn's input + cache tokens). Shown in pane header + sidebar tooltip + palette; totals per project. Warn at 80% context. |
+| 1 | ☑ **Command palette** `Ctrl+Shift+P` | VS Code / Warp | Fuzzy list of every agent (name, handle, project, status), workspace, project and action (restore, split, hibernate, watch, view mode…). Enter = jump (focuses the owning window) / run. Works across windows. |
+| 3 | ☑ **Scrollback search** `Ctrl+Shift+F` | Terminator / WezTerm | `@xterm/addon-search` (MIT). Small find bar in the pane header: next/prev, case toggle, match highlight. tmux-backed panes: falls back to tmux copy-mode search (`search-backward`). |
+| 5 | ☑ **"Needs you" detection** | Claude Squad / Conductor | Watch the visible screen of each running agent for prompts that wait on a human (Claude permission dialogs "Do you want to…", numbered choices, "(y/n)", Codex approval prompts). Status `waiting` (amber ⏳): pane border, sidebar, tab, desktop notification. Cleared when the screen changes. Rule set is data (settings) so other agents can be added. |
+| 7 | ☑ **Cost / token / context meters** | ccusage / `/cost` | Rust reads the agent's transcript usage records (Claude `message.usage`, Codex `token_count`) incrementally (tail offset per file). Per agent: tokens today, est. cost today (model price table in settings), context used % of window (last turn's input + cache tokens). Shown in pane header + sidebar tooltip + palette; totals per project. Warn at 80% context. |
+
+Batch 1 notes: palette is `Ctrl+Shift+P` (took Terminator's "previous pane"; use Ctrl+Shift+Tab / Alt+←);
+`tyotor usage` prints the meters for every live conversation; prices are an API-equivalent estimate,
+per model family, editable as `settings.prices`.
 
 ## Batch 2 — routines & overview
 

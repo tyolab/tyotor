@@ -5,6 +5,7 @@ mod headless;
 mod parley;
 mod pty;
 mod scan;
+mod usage;
 
 use pty::PtyManager;
 use serde::Serialize;
@@ -74,14 +75,24 @@ struct AgentInfo {
     id: String,
     #[serde(flatten)]
     live: discover::LiveAgent,
+    usage: Option<usage::Usage>,
 }
 
 /// Every 2s, map each Tyotor session to the agent process running inside it
 /// (directly under our pty, or under its tmux pane) and report kind, session id
 /// (which can change, e.g. claude `/clear`) and idle/busy where known.
 fn spawn_watcher(app: tauri::AppHandle, mgr: Arc<PtyManager>) {
-    std::thread::spawn(move || loop {
+    std::thread::spawn(move || {
+      let mut tracker = usage::Tracker::new();
+      let mut prices = usage::prices(&serde_json::Value::Null);
+      let mut tick: u64 = 0;
+      loop {
         std::thread::sleep(Duration::from_secs(2));
+        tick += 1;
+        if tick % 30 == 1 {
+            // pick up edits to the price table
+            prices = usage::prices(&headless::load()["settings"]);
+        }
         let roots: Vec<(String, Option<u32>, Option<String>, Option<String>)> =
             mgr.ptys.lock().iter().map(|(id, p)| (id.clone(), p.pid, p.tmux.clone(), p.tmux_socket.clone())).collect();
         if roots.is_empty() {
@@ -106,10 +117,20 @@ fn spawn_watcher(app: tauri::AppHandle, mgr: Arc<PtyManager>) {
                     Some(t) => panes.get(&(sock, t)).copied(),
                     None => pid,
                 }?;
-                discover::live_agent_under(root, &procs, &claude).map(|live| AgentInfo { id, live })
+                discover::live_agent_under(root, &procs, &claude).map(|live| AgentInfo { id, live, usage: None })
             })
             .collect();
+        let mut out = out;
+        let mut live_sids = std::collections::HashSet::new();
+        for a in out.iter_mut() {
+            if let (Some(sid), Some(kind)) = (a.live.session_id.clone(), a.live.kind.clone()) {
+                a.usage = tracker.update(&kind, &sid, &prices);
+                live_sids.insert(sid);
+            }
+        }
+        tracker.retain(&live_sids);
         let _ = app.emit("agent-info", out);
+      }
     });
 }
 
@@ -166,6 +187,25 @@ pub fn cli() -> bool {
         }
         Some("add") => {
             headless::add_cli(args.get(2..).unwrap_or(&[]));
+            true
+        }
+        Some("usage") => {
+            // meters for every live agent conversation (Claude + Codex), read-only
+            let mut tr = usage::Tracker::new();
+            let pr = usage::prices(&headless::load()["settings"]);
+            let st = headless::load();
+            let names: std::collections::HashMap<String, String> = st["sessions"].as_array().into_iter().flatten()
+                .filter_map(|s| Some((s["sessionId"].as_str()?.to_string(), s["name"].as_str()?.to_string()))).collect();
+            println!("{:<34} {:<18} {:>7} {:>10} {:>9}", "AGENT", "MODEL", "CTX", "TODAY TOK", "≈$ TODAY");
+            let mut tot = 0.0;
+            for f in discover::claude_pid_files().values() {
+                if let Some(u) = tr.update("claude", &f.session_id, &pr) {
+                    tot += u.today_cost.unwrap_or(0.0);
+                    println!("{:<34} {:<18} {:>6.0}% {:>10} {:>9}", names.get(&f.session_id).cloned().unwrap_or_else(|| f.session_id[..8].to_string()),
+                        u.model, u.ctx_pct, u.today_tokens, u.today_cost.map(|c| format!("{c:.2}")).unwrap_or("?".into()));
+                }
+            }
+            println!("total ≈ ${tot:.2} today (API-equivalent estimate; edit settings.prices)");
             true
         }
         Some("peek") => {
