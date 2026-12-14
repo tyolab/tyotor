@@ -346,6 +346,7 @@ pub fn run() {
             extras::claude_bg_jobs,
             extras::clipboard_write,
             extras::clipboard_read,
+            extras::clipboard_image_save,
         ])
         .on_window_event(|win, ev| {
             // Pop-out windows come and go; only the main window ends the app.

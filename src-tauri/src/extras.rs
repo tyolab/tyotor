@@ -450,3 +450,53 @@ pub fn clipboard_write(text: String) -> Result<(), String> {
 pub fn clipboard_read() -> Result<String, String> {
     with_clip(|c| c.get_text())
 }
+
+// ---------------------------------------------------------------- paste images into agents
+
+const PASTE_DIR: &str = "/tmp/tyotor-paste";
+
+fn run_bytes(cmd: &str, args: &[&str]) -> Option<Vec<u8>> {
+    let o = Command::new(cmd).args(args).stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
+    (o.status.success() && !o.stdout.is_empty()).then_some(o.stdout)
+}
+
+/// If the clipboard holds an image (e.g. a screenshot), save it under /tmp/tyotor-paste and
+/// return the file path — agents like Claude Code attach an image when its path is pasted.
+/// Uses xclip (X11) / wl-paste (Wayland) so the original PNG/JPEG bytes are kept as-is.
+#[tauri::command]
+pub fn clipboard_image_save() -> Option<String> {
+    let wayland = std::env::var("WAYLAND_DISPLAY").is_ok() && run_bytes("which", &["wl-paste"]).is_some();
+    let types = if wayland {
+        run_bytes("wl-paste", &["--list-types"])
+    } else {
+        run_bytes("xclip", &["-selection", "clipboard", "-t", "TARGETS", "-o"])
+    }?;
+    let types = String::from_utf8_lossy(&types);
+    let mime = ["image/png", "image/jpeg", "image/webp", "image/gif", "image/bmp"].into_iter().find(|m| types.lines().any(|l| l.trim() == *m))?;
+    let bytes = if wayland {
+        run_bytes("wl-paste", &["--no-newline", "--type", mime])
+    } else {
+        run_bytes("xclip", &["-selection", "clipboard", "-t", mime, "-o"])
+    }?;
+    let dir = std::path::Path::new(PASTE_DIR);
+    let _ = std::fs::create_dir_all(dir);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+    }
+    // prune pastes older than 7 days
+    if let Ok(rd) = std::fs::read_dir(dir) {
+        for e in rd.flatten() {
+            let old = e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).map(|d| d.as_secs() > 7 * 86400).unwrap_or(false);
+            if old {
+                let _ = std::fs::remove_file(e.path());
+            }
+        }
+    }
+    let ext = mime.rsplit('/').next().unwrap_or("png").replace("jpeg", "jpg");
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
+    let path = dir.join(format!("paste-{stamp}.{ext}"));
+    std::fs::write(&path, bytes).ok()?;
+    Some(path.display().to_string())
+}

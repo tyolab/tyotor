@@ -425,9 +425,22 @@ function ensureTerm(s: Session): Terminal {
       copyText(cleanCopy(term.getSelection()));
       return false;
     }
-    if (e.ctrlKey && e.shiftKey && e.code === "KeyV") {
+    // Ctrl+V / Ctrl+Shift+V: an image on the clipboard (screenshot) is saved to /tmp/tyotor-paste
+    // and its path pasted — Claude Code attaches images from pasted paths. Otherwise
+    // Ctrl+Shift+V pastes text and plain Ctrl+V goes to the app as usual (^V).
+    if (e.ctrlKey && !e.altKey && e.code === "KeyV") {
       e.preventDefault(); // stop WebKit's own paste too, or the text lands twice
-      invoke<string>("clipboard_read").then((t) => term.paste(cleanPaste(t))).catch(() => toast("clipboard is empty"));
+      const shift = e.shiftKey;
+      invoke<string | null>("clipboard_image_save").then((p) => {
+        if (p) {
+          term.paste(p);
+          flashCopied(rt.pane, "image pasted");
+        } else if (shift) {
+          invoke<string>("clipboard_read").then((t) => term.paste(cleanPaste(t))).catch(() => toast("clipboard is empty"));
+        } else {
+          invoke("pty_write", { id: s.id, data: "\x16" }).catch(() => {});
+        }
+      });
       return false;
     }
     return !globalKey(e);
@@ -963,8 +976,8 @@ const cleanCopy = (t: string) => t.replace(/[ \t]+$/gm, "").replace(/\n+$/, "");
 /** pasting trailing newlines into an agent leaves blank lines before the cursor */
 const cleanPaste = (t: string) => t.replace(/[\r\n]+$/, "");
 
-function flashCopied(pane: HTMLElement) {
-  const t = h("div", { class: "copied" }, ["copied"]);
+function flashCopied(pane: HTMLElement, label = "copied") {
+  const t = h("div", { class: "copied" }, [label]);
   pane.appendChild(t);
   setTimeout(() => t.remove(), 900);
 }

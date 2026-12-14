@@ -44,7 +44,7 @@ sidebars see agents in other windows).
 | 12 | ☐ Fork conversation (`--fork-session`) | Claude Code | sibling agent from a conversation. |
 | 13 | ☐ Multi-machine deck | — | agents on other boxes via Parley / tyoman. |
 | 14 | ☐ Session recording (asciinema) | asciinema | audit trail. |
-| 15 | ☐ Image paste into agents, OSC 52 clipboard | Ghostty / Kitty | |
+| 15 | ☑ Image paste into agents, OSC 52 clipboard | Ghostty / Kitty | Ctrl+V with an image on the clipboard → saved to /tmp/tyotor-paste (7-day prune) and its path pasted; Claude Code attaches it as [Image #N]. xclip / wl-paste, no image library. |
 
 ## Principles (unchanged)
 - Memory first: no per-agent polling loops; one Rust watcher; incremental file reads.

@@ -98,6 +98,8 @@ Rules learned the hard way:
 | Double open | never resume a conversation that a live Claude pid file holds (`pty::plan` guard) |
 | Claude background jobs | `claude agents --json` kind `background`: Eric's **cron jobs**. Show read-only, attach only, never stop or resume; `scan` skips them |
 | Codex | resume flags differ; `scan` reproduces each conversation's original permission mode |
+| Image paste | Ctrl+V/Ctrl+Shift+V first try `clipboard_image_save` (xclip/wl-paste TARGETS → image/*) → file in /tmp/tyotor-paste, path pasted with bracketed paste; else Ctrl+Shift+V = text, Ctrl+V = ^V to the app |
+| Test hygiene | never `pkill -f` a pattern that appears in your own command; check a process's DISPLAY before killing (Eric runs his own xclip on :0) |
 | Retention | Eric set `cleanupPeriodDays: 36500` (backup `settings.json.bak-pre-cleanup`) |
 
 ## 5. Current state (all pushed; last commit at time of writing: `b98c1a5`)
@@ -160,7 +162,7 @@ the same rules). Log to `schedLog`.
 ### P4: Roadmap Batch 3 (see `ROADMAP.md` for the table)
 Suggested order: #2 search across all conversations (Eric needed it for aiit/ft-it), #11 team
 templates, #8 output triggers, #12 fork conversation (`--fork-session`), #10 git worktree per agent,
-#4 drop-down quick terminal, #14 recording, #15 image paste, #13 multi-machine deck.
+#4 drop-down quick terminal, #14 recording, #13 multi-machine deck. (#15 image paste is done.)
 
 ### P5: Housekeeping
 - `@xterm/addon-clipboard` is not needed: OSC 52 is handled manually.
