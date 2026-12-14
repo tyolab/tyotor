@@ -257,6 +257,9 @@ pub fn scan_kinds(dir: &str, project: &str, since_days: u64, min_prompts: usize,
 
     // live elsewhere?
     let live = discover::claude_pid_files();
+    // conversations owned by Claude background jobs (scheduled/cron work) are not deck agents
+    let bg: HashSet<String> = live.values().filter(|l| l.kind.as_deref() == Some("background")).map(|l| l.session_id.clone()).collect();
+    found.retain(|f| !bg.contains(&f.sid));
     let running = discover::import_running();
     for f in &mut found {
         f.live = live.values().find(|l| l.session_id == f.sid).map(|l| l.pid);

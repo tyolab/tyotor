@@ -721,6 +721,19 @@ listen<{ cmd: string; id?: string; text?: string }>("ctl", async (ev) => {
   if (cmd === "restore") return restoreAll();
   if (cmd === "open-window") return handleOpenWindow(ev.payload as unknown as OpenReq, false);
   if (cmd === "add-session") return addSessionReq(ev.payload as unknown as AddReq);
+  if (cmd === "remove-session") {
+    // deck entry only: never stops a process, never deletes the conversation
+    const p = ev.payload as unknown as { sid?: string; name?: string };
+    const gone = S.sessions.filter((x) => (p.sid && x.sessionId?.startsWith(p.sid)) || (p.name && x.name === p.name));
+    if (VIEW.kind !== "main" || !gone.length) return;
+    for (const x of gone) {
+      if (RT.get(x.id)?.running) { toast(`${x.name} is running in Tyotor — stop it first`); continue; }
+      const hh = host(x);
+      if (hh) hh.layout = L.remove(hh.layout, x.id);
+      S.sessions = S.sessions.filter((y) => y.id !== x.id);
+    }
+    return void (saveNow(), renderAll());
+  }
   if (cmd === "default-last") return void (keepDefaultLast(), saveNow(), renderAll());
   if (cmd === "add-project") return addProjectReq(ev.payload as unknown as { project: string; projectDir?: string; workspace?: string });
   if (cmd === "rooms-changed") return void (clearTimeout(pokeTimer), (pokeTimer = window.setTimeout(refreshRooms, 1500)));

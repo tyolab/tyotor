@@ -668,3 +668,37 @@ pub fn ensure_project(name: &str, dir: &str) {
     projs.push(json!({"id": pid, "name": name, "workspaceId": wid, "cwd": dir, "profile": "claude", "order": 1}));
     save(&st);
 }
+
+
+/// `tyotor remove --sid ID | --name NAME`: take an entry off the deck. Never stops a
+/// process and never deletes the conversation (it stays resumable / re-importable).
+pub fn remove_cli(args: &[String]) {
+    let mut req = json!({"cmd": "remove-session"});
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--sid" => req["sid"] = json!(it.next()),
+            "--name" => req["name"] = json!(it.next()),
+            o => return eprintln!("tyotor remove: unknown option {o}"),
+        }
+    }
+    if let Ok(pong) = ctl::request(json!({"cmd": "ping"})) {
+        if !pong["caps"].as_array().map(|c| c.iter().any(|x| x == "remove-session")).unwrap_or(false) {
+            return eprintln!("tyotor remove: the running Tyotor is an older build; restart it and retry");
+        }
+        match ctl::request(req.clone()) {
+            Ok(_) => println!("removed from deck (via the running Tyotor)"),
+            Err(e) => eprintln!("{e}"),
+        }
+        return;
+    }
+    let mut st = load();
+    let (sid, name) = (str_(&req, "sid"), str_(&req, "name"));
+    let before = st["sessions"].as_array().map(|a| a.len()).unwrap_or(0);
+    if let Some(a) = st["sessions"].as_array_mut() {
+        a.retain(|s| !((!sid.is_empty() && str_(s, "sessionId").starts_with(&sid)) || (!name.is_empty() && str_(s, "name") == name)));
+    }
+    let n = before - st["sessions"].as_array().map(|a| a.len()).unwrap_or(0);
+    save(&st);
+    println!("removed {n} from deck");
+}

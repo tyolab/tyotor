@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 /// What this instance understands over ctl (bump when adding commands).
-pub const CAPS: &[&str] = &["open-window", "open-window-create", "add-session", "add-project", "default-last", "hibernated-add"];
+pub const CAPS: &[&str] = &["open-window", "open-window-create", "add-session", "add-project", "default-last", "hibernated-add", "remove-session"];
 
 pub fn sock_path() -> PathBuf {
     let base = dirs::runtime_dir().unwrap_or_else(std::env::temp_dir);

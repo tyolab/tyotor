@@ -172,6 +172,9 @@ pub struct ClaudePidFile {
     pub name: Option<String>,
     #[serde(default)]
     pub status: Option<String>,
+    /// "interactive" | "background" (Claude Code background jobs)
+    #[serde(default)]
+    pub kind: Option<String>,
 }
 
 pub fn claude_pid_files() -> HashMap<u32, ClaudePidFile> {
