@@ -1442,10 +1442,18 @@ function dot(id: string) {
 const DT = { s: "text/tyotor", p: "text/tyotor-proj", w: "text/tyotor-ws" } as const;
 let dragType = ""; // dataTransfer types are visible during dragover, values only on drop
 
+/** where the mouse went down: drags that start within a few px are just shaky clicks */
+let downAt = { x: 0, y: 0 }, moveAt = { x: 0, y: 0 };
+addEventListener("mousedown", (e) => (downAt = moveAt = { x: e.clientX, y: e.clientY }), true);
+// WebKit reports dragstart at the press point, so measure the last real movement instead
+addEventListener("mousemove", (e) => e.buttons && (moveAt = { x: e.clientX, y: e.clientY }), true);
+
 function dragSrc(el: HTMLElement, type: string, id: string) {
   el.setAttribute("draggable", "true");
   el.addEventListener("dragstart", (e) => {
     e.stopPropagation();
+    const moved = Math.hypot(moveAt.x - downAt.x, moveAt.y - downAt.y);
+    if (moved < 8) return void e.preventDefault(); // shaky click, not a drag
     invoke("debug_log", { msg: `dragstart ${type} ${id}` });
     dragType = type;
     e.dataTransfer!.setData(type, id);
@@ -1458,8 +1466,13 @@ function dragSrc(el: HTMLElement, type: string, id: string) {
 let renderHeld = false;
 function endDrag() {
   dragType = "";
+  document.querySelectorAll(".dropok").forEach((el) => el.classList.remove("dropok"));
   if (renderHeld) (renderHeld = false), renderSidebar(), renderHeads();
 }
+// Self-healing: a cancelled drag whose source was replaced never fires dragend. Any plain mouse
+// movement (no button held — impossible during a real drag) or losing focus ends it.
+addEventListener("mousemove", (e) => dragType && e.buttons === 0 && endDrag(), true);
+addEventListener("blur", () => dragType && endDrag());
 document.addEventListener("dragend", () => dragType && endDrag(), true);
 document.addEventListener("drop", () => setTimeout(() => dragType && endDrag(), 0), true);
 function dropOn(el: HTMLElement, types: string[], fn: (type: string, id: string) => void) {
@@ -1667,7 +1680,8 @@ function sessionRow(s: Session): HTMLElement {
 
 function sessionRowEl(s: Session): HTMLElement {
   return (
-              h("div", { class: `row ${s.id === focusedId ? "focused" : ""} ${mine(s) ? "" : "elsewhere"}`, title: mine(s) ? "" : "in another window — click to go there", onclick: () => setFocus(s.id), oncontextmenu: (e: MouseEvent) => sessMenu(e, s) }, [
+              h("div", { class: `row ${s.id === focusedId ? "focused" : ""} ${mine(s) ? "" : "elsewhere"}`, title: mine(s) ? "" : "in another window — click to go there",
+                onmousedown: (e: MouseEvent) => e.button === 0 && !(e.target as HTMLElement).closest("input,button") && setFocus(s.id), oncontextmenu: (e: MouseEvent) => sessMenu(e, s) }, [
                 h("input", { type: "checkbox", checked: selected.has(s.id), onclick: (e: Event) => { e.stopPropagation(); (e.target as HTMLInputElement).checked ? selected.add(s.id) : selected.delete(s.id); } }),
                 dot(s.id),
                 s.watch?.on ? h("span", { class: "eye-s", title: "watching rooms" }, ["👁"]) : "",
@@ -1802,7 +1816,7 @@ function renderSessionTabs() {
       const t = h("div", {
         class: `stab ${id === solo ? "active" : ""} ${rt?.attention ? "attention" : ""}`,
         title: `${handle(s)} · ${proj(s.projectId)?.name ?? ""}${s.group ? " / " + s.group : ""}\nCtrl+Tab / Ctrl+Shift+Tab`,
-        onclick: () => setFocus(id), oncontextmenu: (e: MouseEvent) => sessMenu(e, s),
+        onmousedown: (e: MouseEvent) => e.button === 0 && setFocus(id), oncontextmenu: (e: MouseEvent) => sessMenu(e, s),
         onauxclick: (e: MouseEvent) => e.button === 1 && s.profile === "shell" && closePane(s),
       }, [dot(id), h("span", { class: "stab-n" }, [s.hibernated ? `💤 ${s.name}` : s.name]), s.watch?.on ? h("span", { class: "eye-s" }, ["👁"]) : ""]);
       dragSrc(t, DT.s, id);
@@ -1832,6 +1846,7 @@ function activeTab(): VTab | undefined {
 }
 
 function renderTabs() {
+  if (dragType) return void (renderHeld = true); // never replace a tab while it is being dragged
   const tabs = viewTabs();
   const act = activeTab();
   tabsEl.replaceChildren(
@@ -1847,7 +1862,9 @@ function renderTabs() {
       const att = list.some((x) => RT.get(x.id)?.attention);
       const t = h("div", {
         class: `tab ${vt.key === act?.key ? "active" : ""} ${att ? "attention" : ""} ${waiting ? "waiting" : ""}`,
-        onclick: () => activate(vt.key), ondblclick: () => vt.w && renameWorkspace(vt.w),
+        // activate on press (like browser tabs): a slightly shaky click on a draggable tab
+        // turns into a drag and never produces "click"
+        onmousedown: (e: MouseEvent) => e.button === 0 && activate(vt.key), ondblclick: () => vt.w && renameWorkspace(vt.w),
         oncontextmenu: (e: MouseEvent) => (vt.w ? wsMenu(e, vt.w) : projectMenu(e, proj(vt.key)!)),
         title: `Ctrl+Alt+${i + 1}`,
       }, [vt.name, h("span", { class: "tab-n" }, [waiting ? `⏳${waiting} ` : "", busy ? `${busy}⚡/${list.length}` : `${list.length}`])]);
