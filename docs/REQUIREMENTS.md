@@ -130,6 +130,9 @@ A Terminator-class terminal built for fleets of named agents: **a better Termina
   `Ctrl+Shift+X/Z` zoom, `Ctrl+Shift+N/P` next/prev pane, `Ctrl+Shift+C/V` copy/paste.
 - R5.3 **Broadcast typing**: off / group / tab / all (`Alt+O`, `Alt+G`, `Alt+A`), as in Terminator,
   with a clear visual warning while it's on.
+- R5.3b **Right-click belongs to the agent**: plain right-click in a terminal goes to the app (Claude Code
+  uses it) and copies a selection; Shift (or Alt) + right-click opens Tyotor's pane menu. tmux's own
+  right-click menu is disabled; OSC 52 (app / tmux copy) reaches the system clipboard.
 - R5.4 Drag a pane onto another pane to swap them, or onto a tab to move it there.
 - R5.5 Groups within a tab (Terminator-style grouping), selectable as a unit.
 

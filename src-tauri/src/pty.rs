@@ -185,6 +185,11 @@ set -s extended-keys on
 set -g default-terminal "tmux-256color"
 set -as terminal-features ",xterm-256color:RGB:extkeys:hyperlinks:clipboard:sync:focus:strikethrough:usstyle"
 set -g aggressive-resize on
+# right-click goes to the app (Claude Code uses it) instead of tmux's own popup menu;
+# mouse selections copy to the system clipboard via OSC 52 (set-clipboard on)
+unbind -n MouseDown3Pane
+bind -n MouseDown3Pane if-shell -F '#{||:#{mouse_any_flag},#{pane_in_mode}}' 'select-pane -t= ; send-keys -M' 'select-pane -t='
+unbind -n M-MouseDown3Pane
 set -g exit-empty off
 source-file -q ~/.config/tyotor/tmux.local.conf
 "#;
@@ -204,6 +209,8 @@ pub fn tmux_base(socket: &Option<String>) -> Vec<String> {
                     let _ = std::fs::create_dir_all(d);
                 }
                 let _ = std::fs::write(&conf, TMUX_CONF);
+                // a running server keeps its old settings: reload so changes apply now
+                let _ = Command::new("tmux").args(["-L", s, "source-file", &conf.display().to_string()]).stderr(Stdio::null()).status();
             }
             vec!["-L".into(), s.clone(), "-f".into(), conf.display().to_string()]
         }

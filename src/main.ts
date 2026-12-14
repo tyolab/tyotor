@@ -430,7 +430,29 @@ function ensureTerm(s: Session): Terminal {
     }
     return !globalKey(e);
   });
-  term.element?.addEventListener("contextmenu", (e) => e.shiftKey || paneMenu(e, s));
+  // Plain right-click belongs to the terminal / the agent (Claude Code uses it); Shift (or Alt)
+  // + right-click opens Tyotor's pane menu. With a selection, right-click copies it.
+  term.element?.addEventListener("contextmenu", (e) => {
+    if (e.shiftKey || e.altKey) return paneMenu(e, s);
+    e.preventDefault(); // no WebKit menu; the click itself already reached the terminal/app
+    if (term.hasSelection()) {
+      navigator.clipboard.writeText(term.getSelection()).catch(() => {});
+      term.clearSelection();
+      flashCopied(rt.pane);
+    }
+  });
+  // OSC 52: apps (and tmux on copy) put text on the clipboard through the terminal
+  term.parser.registerOscHandler(52, (data) => {
+    const b64 = data.slice(data.indexOf(";") + 1);
+    if (b64 && b64 !== "?") {
+      try {
+        const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+        navigator.clipboard.writeText(new TextDecoder().decode(bytes)).catch(() => {});
+        flashCopied(rt.pane);
+      } catch { /* malformed */ }
+    }
+    return true;
+  });
   // Terminal notifications as Ghostty/Kitty/iTerm2 do them: OSC 9, OSC 777;notify, OSC 99, bell.
   term.parser.registerOscHandler(9, (d) => (d.startsWith("4;") || notifyPane(s, s.name, d, "osc9"), true));
   term.parser.registerOscHandler(777, (d) => {
@@ -916,6 +938,12 @@ function openPalette() {
   document.body.appendChild(wrap);
   draw();
   input.focus();
+}
+
+function flashCopied(pane: HTMLElement) {
+  const t = h("div", { class: "copied" }, ["copied"]);
+  pane.appendChild(t);
+  setTimeout(() => t.remove(), 900);
 }
 
 // ---------------------------------------------------------------- scrollback search (Ctrl+Shift+F)

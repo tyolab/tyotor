@@ -253,3 +253,5 @@ body.tabview #stabs { display: flex; align-items: stretch; }
 .board-bg { border-top: 1px solid var(--line); padding: 8px 0 4px; }
 .board-bg > .hint { padding: 0 14px; }
 .bcard.bg { border-style: dashed; }
+
+.copied { position: absolute; right: 12px; bottom: 10px; z-index: 30; background: var(--accent); color: #062018; font-size: 11px; padding: 2px 8px; border-radius: 10px; pointer-events: none; }
