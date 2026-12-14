@@ -423,3 +423,30 @@ pub async fn claude_bg_jobs() -> Vec<Value> {
     .await
     .unwrap_or_default()
 }
+
+// ---------------------------------------------------------------- system clipboard
+
+/// One long-lived clipboard owner: on X11 the copied text is served by this process,
+/// so it must outlive the call. (WebKit's navigator.clipboard refuses writes that
+/// don't come straight from a user gesture — e.g. OSC 52 from tmux/agents.)
+static CLIP: std::sync::OnceLock<parking_lot::Mutex<Option<arboard::Clipboard>>> = std::sync::OnceLock::new();
+
+fn with_clip<T>(f: impl FnOnce(&mut arboard::Clipboard) -> Result<T, arboard::Error>) -> Result<T, String> {
+    let m = CLIP.get_or_init(|| parking_lot::Mutex::new(arboard::Clipboard::new().ok()));
+    let mut g = m.lock();
+    if g.is_none() {
+        *g = arboard::Clipboard::new().ok();
+    }
+    let c = g.as_mut().ok_or("no clipboard available")?;
+    f(c).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn clipboard_write(text: String) -> Result<(), String> {
+    with_clip(|c| c.set_text(text))
+}
+
+#[tauri::command]
+pub fn clipboard_read() -> Result<String, String> {
+    with_clip(|c| c.get_text())
+}

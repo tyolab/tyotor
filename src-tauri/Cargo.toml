@@ -20,5 +20,6 @@ serde_json = "1"
 uuid = { version = "1", features = ["v4"] }
 dirs = "5"
 parking_lot = "0.12"
+arboard = { version = "3", default-features = false }
 regex = { version = "1", default-features = false, features = ["std", "perf"] }
 ureq = { version = "2", default-features = false, features = ["json"] }

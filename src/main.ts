@@ -421,11 +421,13 @@ function ensureTerm(s: Session): Terminal {
     // our tmux server's console keys — never send them from the GUI
     if (e.code === "F12" || (e.altKey && e.code === "Digit0") || (e.ctrlKey && e.code === "BracketRight")) return false;
     if (e.ctrlKey && e.shiftKey && e.code === "KeyC") {
-      navigator.clipboard.writeText(term.getSelection());
+      e.preventDefault();
+      copyText(cleanCopy(term.getSelection()));
       return false;
     }
     if (e.ctrlKey && e.shiftKey && e.code === "KeyV") {
-      navigator.clipboard.readText().then((t) => term.paste(t));
+      e.preventDefault(); // stop WebKit's own paste too, or the text lands twice
+      invoke<string>("clipboard_read").then((t) => term.paste(cleanPaste(t))).catch(() => toast("clipboard is empty"));
       return false;
     }
     return !globalKey(e);
@@ -436,18 +438,29 @@ function ensureTerm(s: Session): Terminal {
     if (e.shiftKey || e.altKey) return paneMenu(e, s);
     e.preventDefault(); // no WebKit menu; the click itself already reached the terminal/app
     if (term.hasSelection()) {
-      navigator.clipboard.writeText(term.getSelection()).catch(() => {});
+      copyText(cleanCopy(term.getSelection()));
       term.clearSelection();
       flashCopied(rt.pane);
     }
   });
+  // native pastes (middle-click primary selection, Ctrl+V) go through xterm's textarea: clean them
+  term.element?.addEventListener("paste", (e) => {
+    const t = (e as ClipboardEvent).clipboardData?.getData("text/plain");
+    if (t == null) return;
+    const c = cleanPaste(t);
+    if (c === t) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    term.paste(c);
+  }, true);
   // OSC 52: apps (and tmux on copy) put text on the clipboard through the terminal
   term.parser.registerOscHandler(52, (data) => {
     const b64 = data.slice(data.indexOf(";") + 1);
     if (b64 && b64 !== "?") {
       try {
         const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
-        navigator.clipboard.writeText(new TextDecoder().decode(bytes)).catch(() => {});
+        const txt = cleanCopy(new TextDecoder().decode(bytes));
+        copyText(txt);
         flashCopied(rt.pane);
       } catch { /* malformed */ }
     }
@@ -939,6 +952,16 @@ function openPalette() {
   draw();
   input.focus();
 }
+
+/** system clipboard via the native side (WebKit blocks writes not tied to a user gesture) */
+function copyText(t: string) {
+  invoke("clipboard_write", { text: t }).catch((e) => toast(`copy failed: ${e}`));
+}
+
+/** terminal selections end with newlines / padding; never carry those onto the clipboard */
+const cleanCopy = (t: string) => t.replace(/[ \t]+$/gm, "").replace(/\n+$/, "");
+/** pasting trailing newlines into an agent leaves blank lines before the cursor */
+const cleanPaste = (t: string) => t.replace(/[\r\n]+$/, "");
 
 function flashCopied(pane: HTMLElement) {
   const t = h("div", { class: "copied" }, ["copied"]);
@@ -1713,7 +1736,7 @@ function sessionRowEl(s: Session): HTMLElement {
                 h("input", { type: "checkbox", checked: selected.has(s.id), onclick: (e: Event) => { e.stopPropagation(); (e.target as HTMLInputElement).checked ? selected.add(s.id) : selected.delete(s.id); } }),
                 dot(s.id),
                 s.watch?.on ? h("span", { class: "eye-s", title: "watching rooms" }, ["👁"]) : "",
-                h("span", { class: "nm", title: `${handle(s)}\n${s.cwd}\n${s.profile} ${s.sessionId ?? ""}` }, [s.hibernated ? `💤 ${s.name}` : s.name]),
+                h("span", { class: "nm", title: `${s.name}\n@${handle(s)}\n${proj(s.projectId)?.name ?? ""}${s.group ? " / " + s.group : ""} · ${s.profile}\n${s.cwd}${s.sessionId ? "\n" + s.sessionId : ""}` }, [s.hibernated ? `💤 ${s.name}` : s.name]),
                 ...[...new Set([...s.rooms, ...actualRooms(s).map((r) => r.conv)])].slice(0, 4).map((c) => {
                   const ok = actualRooms(s).some((r) => r.conv === c);
                   return h("span", { class: `rdot ${ok ? "" : "missing"}`, style: `--rc:${roomColor(c)}`, title: `${c}${ok ? "" : " (intended, not joined)"}` });
@@ -2172,7 +2195,7 @@ function sessMenu(e: MouseEvent, s: Session) {
     ["Move to group…", () => moveToGroupDialog(s)],
     ...projectsIn(s.workspaceId).filter((p) => p.id !== s.projectId).map((p) => [`Move to project ${p.name}`, () => { s.projectId = p.id; save(); renderSidebar(); }] as [string, () => void]),
     ...S.workspaces.filter((w) => w.id !== s.workspaceId).map((w) => [`Move to tab ${w.name}`, () => { moveTo(s, w.id); save(); renderAll(); }] as [string, () => void]),
-    ["Copy session id", () => navigator.clipboard.writeText(s.sessionId || "")],
+    ["Copy session id", () => copyText(s.sessionId || "")],
     ["-", () => {}],
     ["Close pane / remove (Ctrl+Shift+W)", () => closePane(s)],
   ]);
