@@ -87,6 +87,10 @@ export function defaultState(): AppState {
         "Press Enter to (confirm|continue|approve)",
         "Waiting for (your )?(approval|confirmation|input)",
       ],
+      defaultArgs: {
+        claude: ["--dangerously-skip-permissions"],
+        codex: ["--dangerously-bypass-approvals-and-sandbox"],
+      },
       fontSize: 13,
       scrollback: 1500,
       autoHibernateMin: 0,
@@ -107,6 +111,7 @@ export function migrate(s: Partial<AppState>): AppState {
     out.toolbar.push(...DEFAULT_TOOLBAR.filter((b) => b.action === "watch-on" || b.action === "watch-off"));
   for (const b of out.toolbar) if ((b.action as string) === "rejoin-rooms") (b.action = "join-intended"), (b.label = "Join intended rooms");
   if (!out.workspaces.length) out.workspaces = d.workspaces;
+  if (!out.settings.defaultArgs) out.settings.defaultArgs = d.settings.defaultArgs;
   if (!out.settings.waitPatterns?.length) out.settings.waitPatterns = d.settings.waitPatterns;
   out.sessions = out.sessions.map((x, i) => Object.assign({ rooms: [], args: [], autostart: true, order: i }, x));
   // hierarchy: every workspace has a default project; every session belongs to a project

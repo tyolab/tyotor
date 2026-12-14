@@ -248,7 +248,9 @@ async function addSessionReq(r: AddReq) {
   if (r.projectDir) p.cwd = r.projectDir;
   const fields = {
     name: r.name, agent: r.handle || undefined, profile: r.profile || "claude", workspaceId: p.workspaceId, projectId: p.id,
-    group: r.group || "", cwd: r.cwd || p.cwd || HOME, args: (r.args || "").split(/\s+/).filter(Boolean),
+    group: r.group || "", cwd: r.cwd || p.cwd || HOME,
+    // new agent without explicit args → the profile's default args (dangerous mode by default)
+    args: (r.args || (!r.sid ? (S.settings.defaultArgs?.[r.profile || "claude"] ?? []).join(" ") : "")).split(/\s+/).filter(Boolean),
     rooms: (r.rooms || "").split(",").map((x) => x.trim()).filter(Boolean), job: r.job || undefined,
   };
   // with a sid: that conversation; without: a new agent, matched by name within the project
@@ -2170,7 +2172,7 @@ function editSession(s?: Session, wsId?: string, place?: { at: string; dir: "row
   const pj0 = proj(projectId) || proj(sess(focusedId)?.workspaceId === wid0 ? sess(focusedId)?.projectId : undefined) || defProject(wid0);
   const cur: Session = s ?? {
     id: uid("s"), name: "", profile: pj0.profile || "claude", workspaceId: wid0, projectId: pj0.id,
-    group: "", cwd: pj0.cwd || HOME, args: [...(pj0.args || [])], autostart: true, rooms: [...(pj0.rooms || [])], order: Date.now(),
+    group: "", cwd: pj0.cwd || HOME, args: [...(pj0.args?.length ? pj0.args : S.settings.defaultArgs?.[pj0.profile || "claude"] ?? [])], autostart: true, rooms: [...(pj0.rooms || [])], order: Date.now(),
   };
   const f = {
     name: h("input", { value: cur.name, placeholder: "e.g. trader-asx" }) as HTMLInputElement,
@@ -2187,6 +2189,14 @@ function editSession(s?: Session, wsId?: string, place?: { at: string; dir: "row
     auto: h("input", { type: "checkbox", checked: cur.autostart }) as HTMLInputElement,
     follow: h("input", { type: "checkbox", checked: isNew || (!!cur.agent && cur.agent === handleFor(cur.name)), title: "keep the Parley handle in step with the name" }) as HTMLInputElement,
   };
+  if (isNew) {
+    let lastDefault = cur.args.join(" ");
+    f.profile.addEventListener("change", () => {
+      const d = (S.settings.defaultArgs?.[f.profile.value] ?? []).join(" ");
+      if (f.args.value.trim() === lastDefault) f.args.value = d; // only replace untouched defaults
+      lastDefault = d;
+    });
+  }
   const syncHandle = () => { if (f.follow.checked && f.name.value.trim() && f.profile.value !== "shell") f.agent.value = handleFor(f.name.value.trim()); };
   f.name.addEventListener("input", syncHandle);
   f.follow.addEventListener("change", syncHandle);
@@ -2420,6 +2430,8 @@ function settingsDialog() {
   const wmin = h("input", { type: "number", value: String(st.watchMinSec) }) as HTMLInputElement;
   const wmax = h("input", { type: "number", value: String(st.watchMaxPerHour) }) as HTMLInputElement;
   const wprompt = h("textarea", { rows: 3 }, [st.watchPrompt]) as HTMLTextAreaElement;
+  const dargs = h("textarea", { rows: 2, class: "mono", title: "one line per agent type: profile: args" },
+    [Object.entries(st.defaultArgs ?? {}).map(([k, v]) => `${k}: ${v.join(" ")}`).join("\n")]) as HTMLTextAreaElement;
   const wpat = h("textarea", { rows: 4, class: "mono", title: "one regex per line, matched against the visible screen" }, [st.waitPatterns.join("\n")]) as HTMLTextAreaElement;
   const ptok = h("input", { value: st.parleyToken, type: "password", placeholder: "box token (empty = hook.env)" }) as HTMLInputElement;
   const stagger = h("input", { type: "number", value: String(st.staggerMs) }) as HTMLInputElement;
@@ -2431,6 +2443,7 @@ function settingsDialog() {
   modal("Settings", [
     row("Backend", be), row("tmux socket", sock), row("Restore on launch", restore), row("Stagger (ms)", stagger),
     row("Parley gateway", pgw), row("Parley token", ptok),
+    row("New agent default args", dargs),
     row("Needs-you patterns", wpat),
     row("Watch: min interval (s)", wmin), row("Watch: max nudges / hour", wmax), row("Watch prompt", wprompt), row("Font size", font),
     row("Scrollback lines", sb), row("Auto-hibernate idle (min)", hib),
@@ -2446,7 +2459,9 @@ function settingsDialog() {
     }
     Object.assign(st, { backend: be.value, tmuxSocket: sock.value.trim(), restoreOnLaunch: restore.checked, parleyGw: pgw.value.trim(), parleyToken: ptok.value.trim(),
       watchMinSec: Math.max(15, +wmin.value || 60), watchMaxPerHour: Math.max(1, +wmax.value || 12), watchPrompt: wprompt.value.trim() || st.watchPrompt,
-      waitPatterns: wpat.value.split("\n").map((x) => x.trim()).filter(Boolean), staggerMs: +stagger.value || 400, fontSize: +font.value || 13,
+      waitPatterns: wpat.value.split("\n").map((x) => x.trim()).filter(Boolean),
+      defaultArgs: Object.fromEntries(dargs.value.split("\n").map((l) => l.split(":")).filter((p) => p.length >= 2 && p[0].trim())
+        .map(([k, ...v]) => [k.trim(), v.join(":").trim().split(/\s+/).filter(Boolean)])), staggerMs: +stagger.value || 400, fontSize: +font.value || 13,
       scrollback: Math.max(100, +sb.value || 1500), autoHibernateMin: Math.max(0, +hib.value || 0) });
     for (const rt of RT.values()) if (rt.term) (rt.term.options.fontSize = st.fontSize), (rt.term.options.scrollback = st.scrollback);
     save();

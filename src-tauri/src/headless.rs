@@ -601,6 +601,16 @@ pub fn add_cli(args: &[String]) {
         (pid, wid)
     });
     let rooms: Vec<String> = str_(&req, "rooms").split(',').map(|r| r.trim().to_string()).filter(|r| !r.is_empty()).collect();
+    // a NEW agent (no --sid) without --args gets the profile's default args (dangerous mode by default)
+    if str_(&req, "sid").is_empty() && str_(&req, "args").is_empty() {
+        let prof = str_(&req, "profile");
+        let def = st["settings"]["defaultArgs"][&prof].as_array().map(|a| a.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join(" "));
+        req["args"] = json!(def.unwrap_or_else(|| match prof.as_str() {
+            "claude" => "--dangerously-skip-permissions".into(),
+            "codex" => "--dangerously-bypass-approvals-and-sandbox".into(),
+            _ => String::new(),
+        }));
+    }
     let sess = json!({
         "id": format!("s-{}", &uuid::Uuid::new_v4().to_string()[..8]),
         "name": str_(&req, "name"), "agent": req["handle"], "profile": str_(&req, "profile"),

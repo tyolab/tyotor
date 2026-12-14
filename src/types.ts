@@ -158,6 +158,8 @@ export interface Settings {
   watchMaxPerHour: number;
   /** regexes matched against an agent's visible screen: a match = it is waiting for a human */
   waitPatterns: string[];
+  /** args every NEW agent of a profile starts with (project args override) */
+  defaultArgs: Record<string, string[]>;
   fontSize: number;
   fontFamily: string;
   /** xterm lines per pane; keep small — tmux / agent resume hold the real history */
