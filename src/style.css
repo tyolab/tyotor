@@ -255,3 +255,7 @@ body.tabview #stabs { display: flex; align-items: stretch; }
 .bcard.bg { border-style: dashed; }
 
 .copied { position: absolute; right: 12px; bottom: 10px; z-index: 30; background: var(--accent); color: #062018; font-size: 11px; padding: 2px 8px; border-radius: 10px; pointer-events: none; }
+
+/* tab rows scroll sideways without a visible scrollbar (GTK draws an overlay bar on hover) */
+#tabs, #stabs { scrollbar-width: none; }
+#tabs::-webkit-scrollbar, #stabs::-webkit-scrollbar { display: none; width: 0; height: 0; }

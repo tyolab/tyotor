@@ -1801,6 +1801,11 @@ const tabsEl = h("nav", { id: "tabs" });
 const stabsEl = h("nav", { id: "stabs" });
 const areaEl = h("div", { id: "wsarea" });
 stage.append(tabsEl, stabsEl, areaEl);
+// mouse wheel scrolls overflowing tab rows sideways (there is no visible scrollbar)
+for (const el of [tabsEl, stabsEl])
+  el.addEventListener("wheel", (e) => {
+    if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) (el.scrollLeft += e.deltaY), e.preventDefault();
+  }, { passive: false });
 
 // ---- view mode: split tree, or one session per tab (sidebar can be hidden; all from the top bar)
 function viewMode(): ViewMode {
@@ -1853,6 +1858,7 @@ function renderSessionTabs() {
     h("button", { class: "tab-add", title: "new agent (Ctrl+Shift+A)", onclick: () => editSession(undefined, vt!.wid, undefined, VIEW.kind === "project" ? vt!.key : undefined) }, ["+"]),
     h("button", { class: "tab-add", title: "new shell", onclick: () => newShell(focusedId, "row", vt!.wid) }, ["$"]),
   );
+  stabsEl.querySelector(".stab.active")?.scrollIntoView({ block: "nearest", inline: "nearest" });
 }
 
 interface VTab { key: string; name: string; host: { layout?: L.LNode }; sessions: Session[]; wid: string; w?: Workspace }
