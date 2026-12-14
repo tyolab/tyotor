@@ -221,3 +221,9 @@ body.tabview #stabs { display: flex; align-items: stretch; }
 .meter { font-size: 10.5px; color: var(--dim); font-variant-numeric: tabular-nums; }
 .meter.warn { color: var(--busy); }
 .meter.crit { color: var(--bad); font-weight: 600; }
+
+/* schedules */
+.scheds { display: flex; flex-direction: column; gap: 10px; }
+.sched { border: 1px solid var(--line); border-radius: 6px; padding: 8px; display: flex; flex-direction: column; gap: 6px; }
+.sched .fr input.mono { width: 150px; flex: none; }
+.pane-head button.clock { color: var(--accent); }

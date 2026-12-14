@@ -92,11 +92,32 @@ export interface Session {
   hibernated?: boolean;
   /** "watch rooms": Tyotor nudges the agent when its rooms get new messages while it's idle */
   watch?: Watch;
+  /** scheduled prompts (cron) */
+  schedules?: Schedule[];
+  /** recent schedule runs, newest last (kept short) */
+  schedLog?: { at: number; key: string; label: string; result: string }[];
   /** per-session backend override (e.g. moved under tmux for remote access) */
   backend?: "tmux" | "pty";
 }
 
 /** `room:<conv>` = every deck agent that is a member of that Parley room */
+export interface Schedule {
+  id: string;
+  on: boolean;
+  /** 5-field cron: "m h dom mon dow" */
+  cron: string;
+  /** IANA zone, e.g. Australia/Sydney; empty = local */
+  tz?: string;
+  /** typed into the agent; {name} {date} {time} substituted */
+  prompt: string;
+  /** start (resume) the agent if it isn't running */
+  wake?: boolean;
+  /** minutes to wait for a busy agent before counting the run as missed */
+  graceMin?: number;
+  /** last firing handled (minute key in tz) — prevents double firing across restarts */
+  lastKey?: string;
+}
+
 export interface Watch {
   on: boolean;
   /** rooms to watch; empty = every room the agent is actually in */

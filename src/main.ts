@@ -10,6 +10,8 @@ import { getCurrentWindow, LogicalPosition, LogicalSize } from "@tauri-apps/api/
 import { WebviewWindow } from "@tauri-apps/api/webviewWindow";
 import type { AppState, Broadcast, Imported, LiveAgent, Peek, Project, ViewMode, WinView, RoomsSnapshot, Session, Target, TLayout, TmuxSession, ToolButton, Workspace } from "./types";
 import * as L from "./layout";
+import * as Cron from "./cron";
+import type { Schedule } from "./types";
 import { baseName, defaultState, ensureDefaultProject, groupFromHandle, migrate } from "./defaults";
 import { h, modal, ask, toast } from "./ui";
 
@@ -869,6 +871,7 @@ function paletteItems(): PItem[] {
     act(`${f.watch?.on ? "Stop watching" : "Watch"} rooms: ${f.name}`, "", () => setWatch(f, !f.watch?.on));
     act(`Edit ${f.name}…`, "rename, rooms, job", () => editSession(f));
     act(`Move ${f.name} to group…`, "", () => moveToGroupDialog(f));
+    act(`⏰ Schedules for ${f.name}…`, "cron prompts", () => schedulesDialog(f));
     act(`Open project ${proj(f.projectId)?.name} in its own window`, "", () => popOut("project", f.projectId));
   }
   return items;
@@ -1020,6 +1023,116 @@ function jumpPrompt(up: boolean) {
   const lines = rt.prompts.filter((m) => !m.isDisposed).map((m) => m.line);
   const target = up ? lines.filter((l) => l < top).pop() : lines.find((l) => l > top);
   if (target != null) rt.term.scrollToLine(target);
+}
+
+// ---------------------------------------------------------------- ⏰ scheduled prompts
+
+const cronCache = new Map<string, Cron.Cron | null>();
+const cronOf = (e: string) => (cronCache.has(e) ? cronCache.get(e)! : (cronCache.set(e, Cron.parseCron(e)), cronCache.get(e)!));
+/** due firings waiting for an idle agent: "<session>:<schedule>" → {key, since} */
+const pendingRuns = new Map<string, { key: string; since: number }>();
+
+function schedLog(s: Session, key: string, label: string, result: string) {
+  s.schedLog = [...(s.schedLog ?? []), { at: Date.now(), key, label, result }].slice(-20);
+}
+
+function schedulerTick() {
+  const now = new Date();
+  for (const s of S.sessions.filter(mine)) {
+    for (const sc of s.schedules ?? []) {
+      if (!sc.on) continue;
+      const c = cronOf(sc.cron);
+      if (!c) continue;
+      const z = Cron.zoned(now, sc.tz || undefined);
+      const key = Cron.minuteKey(z);
+      const pk = `${s.id}:${sc.id}`;
+      if (Cron.matches(c, z) && sc.lastKey !== key && !pendingRuns.has(pk)) pendingRuns.set(pk, { key, since: Date.now() });
+      const p = pendingRuns.get(pk);
+      if (!p) continue;
+      const rt = RT.get(s.id);
+      const label = sc.prompt.slice(0, 40);
+      if (!rt?.running) {
+        if (sc.wake && rt?.status !== "starting") { start(s); continue; } // resume, deliver once idle
+        if (!sc.wake) { schedLog(s, p.key, label, s.hibernated ? "skipped (asleep)" : "skipped (not running)"); sc.lastKey = p.key; pendingRuns.delete(pk); save(); }
+        continue;
+      }
+      if (Date.now() - p.since > (sc.graceMin ?? 15) * 60000) {
+        schedLog(s, p.key, label, "missed (stayed busy)");
+        sc.lastKey = p.key;
+        pendingRuns.delete(pk);
+        save();
+        continue;
+      }
+      // same rules as watch rooms: idle, not waiting on a prompt, nobody typing
+      if (rt.status !== "idle" || rt.waiting || Date.now() - rt.lastInput < 20000) continue;
+      const t = Cron.zoned(now, sc.tz || undefined);
+      const text = sc.prompt.replace(/\{name\}/g, s.name).replace(/\{date\}/g, p.key.slice(0, 10)).replace(/\{time\}/g, `${String(t.h).padStart(2, "0")}:${String(t.mi).padStart(2, "0")}`);
+      typeInto(s, text, true);
+      schedLog(s, p.key, label, "sent");
+      sc.lastKey = p.key;
+      pendingRuns.delete(pk);
+      save();
+      renderHeads();
+    }
+  }
+}
+setInterval(schedulerTick, 15000);
+
+function nextRunText(sc: Schedule): string {
+  const c = cronOf(sc.cron);
+  if (!c) return "invalid cron";
+  const n = Cron.nextRun(c, sc.tz || undefined);
+  return n ? n.toLocaleString(undefined, { weekday: "short", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }) : "none within 8 days";
+}
+
+function schedulesDialog(s: Session) {
+  const list: Schedule[] = JSON.parse(JSON.stringify(s.schedules ?? []));
+  const box = h("div", { class: "scheds" });
+  const zones = ["", "Australia/Sydney", "Australia/Perth", "Asia/Hong_Kong", "Asia/Tokyo", "Europe/London", "America/New_York", "America/Chicago", "UTC"];
+  const draw = () => box.replaceChildren(...list.map((sc, i) => {
+    const cron = h("input", { value: sc.cron, class: "mono", placeholder: "m h dom mon dow", oninput: (e: Event) => ((sc.cron = (e.target as HTMLInputElement).value), (nx.textContent = `next: ${nextRunText(sc)}`)) }) as HTMLInputElement;
+    const tz = h("select", { onchange: (e: Event) => ((sc.tz = (e.target as HTMLSelectElement).value), (nx.textContent = `next: ${nextRunText(sc)}`)) },
+      zones.map((z) => h("option", { value: z, selected: (sc.tz || "") === z }, [z || "local time"])));
+    const nx = h("span", { class: "hint" }, [`next: ${nextRunText(sc)}`]);
+    return h("div", { class: "sched" }, [
+      h("div", { class: "fr" }, [
+        h("input", { type: "checkbox", checked: sc.on, title: "enabled", onchange: (e: Event) => (sc.on = (e.target as HTMLInputElement).checked) }),
+        cron, tz,
+        h("label", { class: "follow", title: "resume the agent if it isn't running" }, [h("input", { type: "checkbox", checked: !!sc.wake, onchange: (e: Event) => (sc.wake = (e.target as HTMLInputElement).checked) }), "wake"]),
+        h("button", { title: "remove", onclick: () => (list.splice(i, 1), draw()) }, ["✕"]),
+      ]),
+      h("textarea", { rows: 2, placeholder: "prompt — {name} {date} {time}", oninput: (e: Event) => (sc.prompt = (e.target as HTMLTextAreaElement).value) }, [sc.prompt]),
+      nx,
+    ]);
+  }));
+  draw();
+  const preset = h("select", { onchange: (e: Event) => {
+    const el = e.target as HTMLSelectElement;
+    const p = el.value === "custom" ? { cron: "0 9 * * 1-5", tz: undefined } : Cron.PRESETS[+el.value];
+    if (el.value !== "" && p) list.push({ id: uid("sc"), on: true, cron: p.cron, tz: p.tz, prompt: "" }), draw();
+    el.value = "";
+  } }, [h("option", { value: "" }, ["＋ add schedule…"]), ...Cron.PRESETS.map((p, i) => h("option", { value: String(i) }, [p.label])), h("option", { value: "custom" }, ["custom cron"])]);
+  const copyTo = (scope: "group" | "project") => {
+    const peers = S.sessions.filter((x) => x.id !== s.id && x.projectId === s.projectId && (scope === "project" || x.group === s.group) && x.profile !== "shell");
+    for (const x of peers) x.schedules = [...(x.schedules ?? []).filter((y) => !list.some((z) => z.cron === y.cron && z.prompt === y.prompt)), ...list.map((y) => ({ ...y, id: uid("sc"), lastKey: undefined }))];
+    toast(`copied ${list.length} schedule(s) to ${peers.length} agent(s) in this ${scope}`);
+  };
+  const log = (s.schedLog ?? []).slice(-8).reverse();
+  modal(`⏰ Schedules — ${s.name}`, [
+    h("p", { class: "hint" }, ["Delivered only when the agent is idle and nobody is typing in it; a busy agent gets up to 15 min, then the run counts as missed (never stacked). Times use the zone shown (daylight saving handled)."]),
+    box,
+    h("div", { class: "fr" }, [preset,
+      h("button", { onclick: () => copyTo("group"), disabled: !s.group, title: s.group ? `every agent in group ${s.group}` : "no group" }, ["Copy to group"]),
+      h("button", { onclick: () => copyTo("project") }, ["Copy to project"])]),
+    log.length ? h("div", { class: "hint" }, [h("b", {}, ["Recent runs"]), ...log.map((l) => h("div", { class: "mono" }, [`${l.key}  ${l.result}  — ${l.label}`]))]) : "",
+  ], () => {
+    const bad = list.find((x) => !Cron.parseCron(x.cron));
+    if (bad) return toast(`invalid cron: ${bad.cron}`), false;
+    s.schedules = list.filter((x) => x.prompt.trim());
+    save();
+    renderHeads();
+    return true;
+  }, "Save");
 }
 
 // ---------------------------------------------------------------- watch rooms
@@ -1735,6 +1848,7 @@ function renderHeads() {
       h("span", { class: "pm" }, [`${s.profile}${rt.mode ? " · " + rt.mode : ""}`]),
       S.ui.broadcast !== "off" && focusedId && broadcastTargets(sess(focusedId)!).some((x) => x.id === id) ? h("span", { class: "bc", title: `broadcast: ${S.ui.broadcast}` }, ["📡"]) : "",
       h("span", { class: "sp" }),
+      (s.schedules ?? []).some((x) => x.on) ? h("button", { class: "clock", title: `scheduled: ${(s.schedules ?? []).filter((x) => x.on).map((x) => `${x.cron}${x.tz ? " " + x.tz : ""} → next ${nextRunText(x)}`).join("\n")}`, onclick: () => schedulesDialog(s) }, ["⏰"]) : "",
       meter(rt),
       rt.running && rt.live?.rssKb ? h("span", { class: "mem" }, [fmtMem(rt.live.rssKb)]) : "",
       s.profile !== "shell" && s.profile !== "attach"
@@ -1858,6 +1972,7 @@ function sessMenu(e: MouseEvent, s: Session) {
     ["Split ⇢ shell (Ctrl+Shift+E)", () => newShell(s.id, "row")],
     ["Split ⇢ new agent…", () => editSession(undefined, s.workspaceId, { at: s.id, dir: "row" })],
     ["-", () => {}],
+    ["⏰ Schedules…", () => schedulesDialog(s)],
     ["Move to group…", () => moveToGroupDialog(s)],
     ...projectsIn(s.workspaceId).filter((p) => p.id !== s.projectId).map((p) => [`Move to project ${p.name}`, () => { s.projectId = p.id; save(); renderSidebar(); }] as [string, () => void]),
     ...S.workspaces.filter((w) => w.id !== s.workspaceId).map((w) => [`Move to tab ${w.name}`, () => { moveTo(s, w.id); save(); renderAll(); }] as [string, () => void]),
