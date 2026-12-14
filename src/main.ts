@@ -848,6 +848,7 @@ function paletteItems(): PItem[] {
     const u = RT.get(s.id)?.live?.usage;
     items.push({ kind: "agent", label: s.name, hint: `${handle(s)} · ${proj(s.projectId)?.name ?? ""} / ${ws(s.workspaceId)?.name ?? ""} · ${st}${u ? ` · ctx ${u.ctxPct.toFixed(0)}%` : ""}`, run: () => setFocus(s.id) });
   }
+  for (const j of bgJobs) items.push({ kind: "action", label: `bg: ${j.name}`, hint: `Claude background job · ${j.state ?? ""} · attach`, run: () => attachBgJob(j) });
   for (const w of S.workspaces) items.push({ kind: "workspace", label: w.name, hint: `${inWs(w.id).length} agents`, run: () => activate(w.id) });
   for (const p of S.projects.filter((x) => !x.isDefault))
     items.push({ kind: "project", label: p.name, hint: `${ws(p.workspaceId)?.name ?? ""} · ${p.cwd}`, run: () => { const first = inProject(p.id)[0]; first ? setFocus(first.id) : activate(p.workspaceId); } });
@@ -1077,6 +1078,7 @@ const boardEl = h("div", { class: "board-wrap" });
 
 function toggleBoard(on = !boardOpen) {
   boardOpen = on;
+  if (on) refreshBgJobs();
   if (on) document.body.appendChild(boardEl), renderBoard(true);
   else boardEl.remove(), RT.get(focusedId || "")?.term?.focus();
 }
@@ -1125,11 +1127,45 @@ function renderBoard(focusSearch = false) {
       h("button", { onclick: () => toggleBoard(false), title: "close (Esc / Ctrl+Shift+M)" }, ["✕"]),
     ]),
     h("div", { class: "board-grid" }, shown.map(card)),
+    bgJobs.length ? h("div", { class: "board-bg" }, [
+      h("div", { class: "hint" }, [h("b", {}, [`Claude background jobs (${bgJobs.length})`]), " — Claude's own scheduled/cron sessions; read-only here. Attach opens a pane; leaving it detaches, the job keeps running."]),
+      h("div", { class: "board-grid" }, bgJobs.map((j) => h("div", { class: `bcard bg ${j.state ?? ""}` }, [
+        h("div", { class: "bc-top" }, [h("span", { class: `dot ${j.state === "working" ? "busy" : j.state === "blocked" ? "waiting" : "idle"}` }), h("b", {}, [j.name]), h("span", { class: "bc-st" }, [j.state ?? j.status ?? ""])]),
+        h("div", { class: "bc-sub" }, [`${j.cwd.replace(HOME, "~")} · ${j.id}`]),
+        h("div", { class: "bc-foot" }, [h("span", { class: "sp" }), h("button", { onclick: () => (toggleBoard(false), attachBgJob(j)) }, ["attach"])]),
+      ]))),
+    ]) : "",
   ]));
   if (focusSearch) (search.focus(), search.setSelectionRange(search.value.length, search.value.length));
 }
 setInterval(() => boardOpen && !document.activeElement?.closest(".board-head") && renderBoard(), 2000);
 boardEl.addEventListener("keydown", (e) => { if (e.key === "Escape") toggleBoard(false); e.stopPropagation(); });
+
+// ---------------------------------------------------------------- Claude background jobs (read-only)
+
+interface BgJob { id: string; name: string; state?: string; status?: string; cwd: string; sessionId?: string; pid?: number }
+let bgJobs: BgJob[] = [];
+async function refreshBgJobs() {
+  bgJobs = await invoke<BgJob[]>("claude_bg_jobs").catch((e) => (invoke("debug_log", { msg: `bg jobs error: ${e}` }), []));
+  if (boardOpen) renderBoard();
+}
+if (VIEW.kind === "main") setTimeout(refreshBgJobs, 8000), setInterval(refreshBgJobs, 60000);
+
+/** open a pane that attaches to a background job (exiting detaches; the job keeps running) */
+function attachBgJob(j: BgJob) {
+  const ex = S.sessions.find((x) => x.startup === `claude attach ${j.id}`);
+  if (ex) return setFocus(ex.id), void start(ex);
+  const p = S.projects.filter((x) => !x.isDefault && x.cwd && (j.cwd === x.cwd || j.cwd.startsWith(x.cwd + "/"))).sort((a, b) => b.cwd.length - a.cwd.length)[0]
+    ?? defProject(S.workspaces.find((w) => w.name.toLowerCase() === "default")?.id ?? S.activeWorkspace!);
+  const s: Session = { id: uid("s"), name: `bg: ${j.name}`, profile: "shell", workspaceId: p.workspaceId, projectId: p.id, group: "background",
+    cwd: j.cwd, args: [], startup: `claude attach ${j.id}`, autostart: false, rooms: [], order: Date.now() };
+  S.sessions.push(s);
+  const hh = host(s)!;
+  hh.layout = L.split(hh.layout, undefined, s.id, "row");
+  saveNow();
+  renderAll();
+  start(s).then(() => setFocus(s.id));
+}
 
 // ---------------------------------------------------------------- ⏰ scheduled prompts
 

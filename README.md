@@ -21,6 +21,8 @@ Gemini, opencode, Kimi, pi, aider or anything else.
 - **Command palette** (`Ctrl+Shift+P`), **scrollback search** (`Ctrl+Shift+F`).
 - **Needs-you detection**: agents waiting on a permission prompt / y-n question turn amber ⏳ and notify.
 - **Meters**: context % (warns before auto-compact) and ≈$ today per agent; `tyotor usage`.
+- **⏰ Scheduled prompts**: cron + time zone per agent (e.g. weekdays 09:45 Sydney), idle-only, copy to group/project.
+- **Mission control** (`Ctrl+Shift+M`): every agent at a glance, plus Claude's own background jobs.
 - **Import** agents already running in Terminator (or anywhere) with their ids and handles.
 
 Docs: [requirements](docs/REQUIREMENTS.md) · [design & architecture](docs/ARCHITECTURE.md)

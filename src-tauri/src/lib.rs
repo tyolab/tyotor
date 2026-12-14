@@ -343,6 +343,7 @@ pub fn run() {
             extras::tmux_prompt_jump,
             extras::session_peek,
             extras::tmux_search,
+            extras::claude_bg_jobs,
         ])
         .on_window_event(|win, ev| {
             // Pop-out windows come and go; only the main window ends the app.

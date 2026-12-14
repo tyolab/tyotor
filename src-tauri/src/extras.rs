@@ -399,3 +399,27 @@ pub fn tmux_search(name: String, tmux_socket: Option<String>, op: String, text: 
     };
     let _ = c.stderr(Stdio::null()).status();
 }
+
+// ---------------------------------------------------------------- Claude background jobs
+
+/// Claude Code's own background sessions (scheduled / cron work), read-only.
+/// Uses `claude agents --json`; Tyotor never stops or resumes these itself.
+#[tauri::command]
+pub async fn claude_bg_jobs() -> Vec<Value> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let out = Command::new("bash")
+            .args(["-lic", "timeout 20 claude agents --json 2>/dev/null"])
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output();
+        let Ok(o) = out else { return vec![] };
+        let txt = String::from_utf8_lossy(&o.stdout);
+        // tolerate shell noise before the JSON
+        let start = txt.find(['[', '{']).unwrap_or(0);
+        let v: Value = serde_json::from_str(&txt[start..]).unwrap_or(Value::Null);
+        let items = v.as_array().cloned().or_else(|| v["sessions"].as_array().cloned()).or_else(|| v["agents"].as_array().cloned()).unwrap_or_default();
+        items.into_iter().filter(|x| x["kind"] == "background").collect()
+    })
+    .await
+    .unwrap_or_default()
+}

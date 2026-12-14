@@ -23,8 +23,14 @@ per model family, editable as `settings.prices`.
 
 | # | Feature | From | Design |
 |---|---|---|---|
-| 9 | ☐ **Scheduled prompts** | cron / Claude `/loop` | Per agent (or project/group): cron-like schedule + timezone (e.g. 09:45 Australia/Sydney Mon–Fri) + prompt. Delivered like watch-rooms: only when idle, never over a human typing, loop-guarded; missed runs logged, not stacked. Headless too (`tyotor restore` daemon mode) so it works with the GUI closed. |
-| 6 | ☐ **Mission control board** | vibe-kanban / Conductor | Full-window grid of cards (one per agent): status (busy/idle/waiting/asleep), last human prompt, last agent line, context %, cost today, unread rooms, project. Filters by workspace/project/status. Click → jump. Same data as a JSON endpoint for Reach's native view. |
+| 9 | ☑ **Scheduled prompts** | cron / Claude `/loop` | Per agent (or project/group): cron-like schedule + timezone (e.g. 09:45 Australia/Sydney Mon–Fri) + prompt. Delivered like watch-rooms: only when idle, never over a human typing, loop-guarded; missed runs logged, not stacked. Headless too (`tyotor restore` daemon mode) so it works with the GUI closed. |
+| 6 | ☑ **Mission control board** | vibe-kanban / Conductor | Full-window grid of cards (one per agent): status (busy/idle/waiting/asleep), last human prompt, last agent line, context %, cost today, unread rooms, project. Filters by workspace/project/status. Click → jump. Same data as a JSON endpoint for Reach's native view. |
+
+| 16 | ☑ **Claude background jobs** (read-only) | Claude Code `--bg` | Listed on mission control and in the palette via `claude agents --json`; *attach* opens `claude attach <id>` in a pane (leaving detaches; the job keeps running). Tyotor never stops/resumes them; `scan` skips their conversations. |
+
+Batch 2 notes: scheduled prompts run in the GUI (each window for its own agents); headless
+scheduling (GUI closed) is still open. Windows now share live status every 2 s (mission control and
+sidebars see agents in other windows).
 
 ## Batch 3 — later
 
