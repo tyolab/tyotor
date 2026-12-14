@@ -852,6 +852,7 @@ function paletteItems(): PItem[] {
   for (const p of S.projects.filter((x) => !x.isDefault))
     items.push({ kind: "project", label: p.name, hint: `${ws(p.workspaceId)?.name ?? ""} · ${p.cwd}`, run: () => { const first = inProject(p.id)[0]; first ? setFocus(first.id) : activate(p.workspaceId); } });
   const act = (label: string, hint: string, run: () => void) => items.push({ kind: "action", label, hint, run });
+  act("Mission control", "Ctrl+Shift+M — every agent at a glance", () => toggleBoard(true));
   act("Restore all", "start every autostart agent (all windows)", () => (emit("restore-all"), restoreAll()));
   act("New agent…", "Ctrl+Shift+A", () => editSession(undefined, S.activeWorkspace));
   act("New shell (split right)", "Ctrl+Shift+E", () => newShell(focusedId, "row"));
@@ -1024,6 +1025,111 @@ function jumpPrompt(up: boolean) {
   const target = up ? lines.filter((l) => l < top).pop() : lines.find((l) => l > top);
   if (target != null) rt.term.scrollToLine(target);
 }
+
+// ---------------------------------------------------------------- shared status across windows
+
+interface Shared { status: string; waiting?: boolean; running: boolean; ctxPct?: number; cost?: number | null; rssKb?: number; line?: string; attention?: boolean; at: number }
+/** status of agents shown in OTHER windows (each window broadcasts its own every 2s) */
+const remoteStatus = new Map<string, Shared>();
+
+function lastLine(rt: Runtime): string {
+  const lines = screenText(rt).split("\n").map((x) => x.trim()).filter((x) => x && !/^[─━═╭╮╰╯│┃\-\s]+$/.test(x));
+  return (lines[lines.length - 1] ?? "").slice(0, 160);
+}
+
+function localShared(id: string): Shared | undefined {
+  const rt = RT.get(id);
+  if (!rt) return undefined;
+  const u = rt.live?.usage;
+  return { status: rt.waiting ? "waiting" : rt.status, waiting: rt.waiting, running: rt.running, ctxPct: u?.ctxPct, cost: u?.todayCost, rssKb: rt.live?.rssKb, line: rt.running ? lastLine(rt) : "", attention: rt.attention, at: Date.now() };
+}
+
+/** best-known status for any agent, whichever window owns it */
+function statusOf(s: Session): Shared {
+  if (s.hibernated) return { status: "hibernated", running: false, at: Date.now() };
+  if (mine(s)) return localShared(s.id) ?? { status: "stopped", running: false, at: Date.now() };
+  const r = remoteStatus.get(s.id);
+  return r && Date.now() - r.at < 10000 ? r : { status: "stopped", running: false, at: 0 };
+}
+
+setInterval(() => {
+  const items: Record<string, Shared> = {};
+  for (const id of RT.keys()) { const x = localShared(id); if (x) items[id] = x; }
+  emit("status-share", { from: LABEL, items });
+}, 2000);
+listen<{ from: string; items: Record<string, Shared> }>("status-share", (ev) => {
+  if (ev.payload.from === LABEL) return;
+  let changed = false;
+  for (const [id, v] of Object.entries(ev.payload.items)) {
+    const old = remoteStatus.get(id);
+    if (!old || old.status !== v.status) changed = true;
+    remoteStatus.set(id, v);
+  }
+  if (changed) renderSidebar();
+  if (boardOpen) renderBoard();
+});
+
+// ---------------------------------------------------------------- mission control (Ctrl+Shift+M)
+
+let boardOpen = false;
+let boardFilter = { q: "", ws: "", st: "all" };
+const boardEl = h("div", { class: "board-wrap" });
+
+function toggleBoard(on = !boardOpen) {
+  boardOpen = on;
+  if (on) document.body.appendChild(boardEl), renderBoard(true);
+  else boardEl.remove(), RT.get(focusedId || "")?.term?.focus();
+}
+
+const ST_ORDER: Record<string, number> = { waiting: 0, busy: 1, starting: 2, idle: 3, exited: 4, stopped: 5, hibernated: 6 };
+
+function renderBoard(focusSearch = false) {
+  if (!boardOpen) return;
+  const q = boardFilter.q.toLowerCase();
+  const all = S.sessions.filter((s) => s.profile !== "shell").map((s) => ({ s, st: statusOf(s) }));
+  const counts: Record<string, number> = {};
+  for (const x of all) counts[x.st.status] = (counts[x.st.status] ?? 0) + 1;
+  const shown = all
+    .filter(({ s, st }) => (!boardFilter.ws || s.workspaceId === boardFilter.ws) && (boardFilter.st === "all" || st.status === boardFilter.st || (boardFilter.st === "asleep" && st.status === "hibernated")))
+    .filter(({ s }) => !q || `${s.name} ${handle(s)} ${proj(s.projectId)?.name} ${ws(s.workspaceId)?.name}`.toLowerCase().includes(q))
+    .sort((a, b) => (ST_ORDER[a.st.status] ?? 9) - (ST_ORDER[b.st.status] ?? 9) || (proj(a.s.projectId)?.name ?? "").localeCompare(proj(b.s.projectId)?.name ?? "") || a.s.name.localeCompare(b.s.name));
+  const totalCost = all.reduce((t, x) => t + (x.st.running ? x.st.cost ?? 0 : 0), 0);
+  const search = h("input", { value: boardFilter.q, placeholder: "filter agents…", oninput: (e: Event) => ((boardFilter.q = (e.target as HTMLInputElement).value), renderBoard(true)) }) as HTMLInputElement;
+  const chip = (st: string, label: string) => h("button", { class: `bchip ${boardFilter.st === st ? "on" : ""} ${st}`, onclick: () => ((boardFilter.st = st), renderBoard()) }, [label]);
+  const card = ({ s, st }: { s: Session; st: Shared }) => {
+    const unread = actualRooms(s).reduce((t, r) => t + r.unread, 0);
+    const next = (s.schedules ?? []).filter((x) => x.on).map(nextRunText)[0];
+    const ctx = st.ctxPct != null ? h("span", { class: `meter ${st.ctxPct >= 92 ? "crit" : st.ctxPct >= 80 ? "warn" : ""}` }, [`ctx ${st.ctxPct.toFixed(0)}%`]) : "";
+    return h("div", { class: `bcard ${st.status}`, onclick: () => (toggleBoard(false), setFocus(s.id)), title: "click to jump" }, [
+      h("div", { class: "bc-top" }, [h("span", { class: `dot ${st.status}` }), h("b", {}, [s.name]), h("span", { class: "bc-st" }, [st.status === "hibernated" ? "asleep" : st.status]), h("span", { class: "sp" }), ctx,
+        st.cost != null && st.running ? h("span", { class: "meter" }, [`≈$${st.cost.toFixed(st.cost < 10 ? 2 : 0)}`]) : ""]),
+      h("div", { class: "bc-sub" }, [`${proj(s.projectId)?.name ?? ""} / ${ws(s.workspaceId)?.name ?? ""} · ${handle(s)}`]),
+      h("div", { class: "bc-line mono" }, [st.line || (st.running ? "" : "—")]),
+      h("div", { class: "bc-foot" }, [
+        s.watch?.on ? h("span", { title: "watching rooms" }, ["👁"]) : "",
+        next ? h("span", { title: "next scheduled prompt" }, [`⏰ ${next}`]) : "",
+        unread ? h("span", { class: "unread", title: "unread in its Parley rooms" }, [String(unread)]) : "",
+        h("span", { class: "sp" }),
+        !st.running ? h("button", { onclick: (e: MouseEvent) => (e.stopPropagation(), emit("start-session", { id: s.id })), title: "resume its conversation" }, ["▶"]) : "",
+      ]),
+    ]);
+  };
+  boardEl.replaceChildren(h("div", { class: "board" }, [
+    h("div", { class: "board-head" }, [
+      h("b", {}, ["Mission control"]), search,
+      h("select", { onchange: (e: Event) => ((boardFilter.ws = (e.target as HTMLSelectElement).value), renderBoard()) },
+        [h("option", { value: "" }, ["all workspaces"]), ...S.workspaces.map((w) => h("option", { value: w.id, selected: boardFilter.ws === w.id }, [w.name]))]),
+      chip("all", `all ${all.length}`), chip("waiting", `⏳ waiting ${counts.waiting ?? 0}`), chip("busy", `busy ${counts.busy ?? 0}`), chip("idle", `idle ${counts.idle ?? 0}`),
+      chip("asleep", `💤 ${counts.hibernated ?? 0}`), chip("stopped", `stopped ${(counts.stopped ?? 0) + (counts.exited ?? 0)}`),
+      h("span", { class: "sp" }), h("span", { class: "hint" }, [totalCost ? `≈$${totalCost.toFixed(0)} today` : ""]),
+      h("button", { onclick: () => toggleBoard(false), title: "close (Esc / Ctrl+Shift+M)" }, ["✕"]),
+    ]),
+    h("div", { class: "board-grid" }, shown.map(card)),
+  ]));
+  if (focusSearch) (search.focus(), search.setSelectionRange(search.value.length, search.value.length));
+}
+setInterval(() => boardOpen && !document.activeElement?.closest(".board-head") && renderBoard(), 2000);
+boardEl.addEventListener("keydown", (e) => { if (e.key === "Escape") toggleBoard(false); e.stopPropagation(); });
 
 // ---------------------------------------------------------------- ⏰ scheduled prompts
 
@@ -1288,8 +1394,10 @@ function renderAll() {
 
 function dot(id: string) {
   const rt = RT.get(id);
-  const st = rt?.status ?? "stopped";
-  return h("span", { class: `dot ${st} ${rt?.attention ? "attention" : ""}`, title: st + (rt?.mode ? ` (${rt.mode})` : "") });
+  const s = sess(id);
+  const sh = !rt && s ? statusOf(s) : undefined;
+  const st = rt ? (rt.waiting ? "waiting" : rt.status) : sh?.status ?? "stopped";
+  return h("span", { class: `dot ${st} ${(rt?.attention ?? sh?.attention) ? "attention" : ""}`, title: st + (rt?.mode ? ` (${rt.mode})` : sh && st !== "stopped" ? " (in another window)" : "") });
 }
 
 // ---- drag & drop: reorder workspaces/projects/sessions, move projects & sessions around
@@ -1691,6 +1799,7 @@ function renderTabs() {
   tabsEl.replaceChildren(
     h("button", { class: "tb-side", title: "toggle sidebar (Ctrl+Shift+B)", onclick: toggleSidebar }, ["☰"]),
     h("button", { class: "tb-side", title: "command palette (Ctrl+Shift+P)", onclick: openPalette }, ["⌘"]),
+    h("button", { class: "tb-side", title: "mission control: every agent at a glance (Ctrl+Shift+M)", onclick: () => toggleBoard() }, ["◎"]),
     h("button", { class: "tb-side", title: viewMode() === "tabs" ? "switch to split view (Ctrl+Shift+L)" : "switch to tab view: one session per tab (Ctrl+Shift+L)",
       onclick: () => setViewMode(viewMode() === "tabs" ? "split" : "tabs") }, [viewMode() === "tabs" ? "▦" : "▭"]),
     ...tabs.map((vt, i) => {
@@ -2361,6 +2470,7 @@ function globalKeyImpl(e: KeyboardEvent): boolean {
     case "KeyT": return addWorkspace(), true;
     case "KeyX": case "KeyZ": return focusedId && toggleZoom(focusedId), true;
     case "KeyP": return openPalette(), true; // VS Code / Ghostty / Warp convention
+    case "KeyM": return toggleBoard(), true;
     case "KeyN": {
       const list = L.leaves(activeTab()?.host.layout);
       const i = list.indexOf(focusedId || "");
