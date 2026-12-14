@@ -1,0 +1,177 @@
+# Tyotor: handover
+
+Written 2026-12-15 for the agent taking over. Read this first, then `REQUIREMENTS.md`
+(what and why, plus the decisions log), `ARCHITECTURE.md` (how) and `ROADMAP.md` (feature batches).
+
+## 1. What Tyotor is, and who for
+
+A Terminator-style terminal for **fleets of named AI coding agents** (Claude Code, Codex, pi, …),
+written for Eric (tyolab). It is open source (MIT): https://github.com/tyolab/tyotor. Eric runs about 40
+agents across about 9 workspaces on **work3** (Ubuntu 24.04, **XFCE, X11**). Hierarchy:
+**Workspace → Project → Group → Session.** Agents run inside **tmux on a dedicated server
+(`tmux -L tyotor`)**, so they survive GUI restarts; Claude/Codex conversations resume by session id.
+
+How Eric likes to work:
+- Short answers. Test before claiming anything works. Say plainly what is still unverified.
+- **Memory matters** (tens of agents). Avoid heavy dependencies and polling loops.
+- New agents default to **dangerous mode** (`--dangerously-skip-permissions`; Codex
+  `--dangerously-bypass-approvals-and-sandbox`).
+- **Plain right-click in a terminal belongs to Claude Code**. Tyotor's pane menu is Shift (or Alt) + right-click.
+- Push to GitHub with `git push` (gh is authenticated as `e-tang`; the remote is `tyolab/tyotor`).
+
+## 2. Repo map (about 7.1k lines)
+
+```
+src/main.ts        UI: panes/xterm, start/stop/restore, windows, sidebar, tabs, palette, search,
+                   mission control, schedules, watch rooms, Parley rooms UI, notifications, DnD, keys
+src/layout.ts      split-tree model (split/remove/reconcile/resize/swap/permute) and renderer
+src/cron.ts        5-field cron evaluated in IANA time zones (DST handled), presets
+src/defaults.ts    default profiles, toolbar, settings; migrate(); groupFromHandle; ensureDefaultProject
+src/types.ts       state types (AppState, Session, Project, Workspace, WinView, Schedule, …)
+src/ui.ts          tiny DOM helpers: h(), modal(), ask(), toast()
+src-tauri/src/lib.rs       Tauri commands, state load/save (atomic + .bak), watcher thread
+                           (agent status + usage meters every 2s), CLI dispatch, single instance
+src-tauri/src/pty.rs       PTY spawn/rebind/unbind/kill, Plan (command building), tmux backend +
+                           generated tmux.conf (live reload), profiles → argv, double-open guard
+src-tauri/src/discover.rs  /proc scan, Claude pid files (~/.claude/sessions), transcript fds, import, RSS
+src-tauri/src/headless.rs  restore / console (phone menu) / remote / attach / add / remove (no GUI)
+src-tauri/src/scan.rs      `tyotor scan` (+ --all): find conversations, name them, infer handles, flags
+src-tauri/src/usage.rs     token/cost/context meters from transcripts (incremental tail reader)
+src-tauri/src/parley.rs    Parley REST (/rooms-all, /box/rooms, /whoami), `parley notify` push sidecar
+src-tauri/src/extras.rs    notify CLI, desktop notify, Terminator layout import, bash OSC 133, prompt
+                           jump, session peek, tmux search, X11 desktops (xdotool), project dir
+                           discovery, Claude background jobs, native clipboard (arboard)
+src-tauri/src/ctl.rs       local control socket ($XDG_RUNTIME_DIR/tyotor-$USER.sock); CAPS list
+```
+
+State lives in `~/.config/tyotor/state.json` (override with `TYOTOR_STATE`). The GUI owns it while it
+runs, and all windows sync it via the `state-sync` event. Headless writes go through `headless::save`.
+
+## 3. Build, install, test
+
+```bash
+cd /data/tyolab/ai/agents/tyotor
+npx tsc --noEmit                         # typecheck UI
+cd src-tauri && cargo test               # 9 unit tests (cron/time zones, scan, pty, discover…)
+cd .. && npx tauri build --no-bundle     # release binary → src-tauri/target/release/tyotor
+```
+`~/.local/bin/tyotor` (and the `tyodor` alias) symlink to the release binary. Eric picks up a new
+build by **closing all Tyotor windows and reopening**; agents keep running in tmux.
+New ctl features need the new build: `tyotor add/remove` refuse an older running instance via `CAPS`.
+
+### GUI testing without touching Eric's desktop (this is how everything so far was verified)
+```bash
+(Xvfb :78 -screen 0 1600x1000x24 &) ; mkdir -p /tmp/tyt/run && chmod 700 /tmp/tyt/run
+export DISPLAY=:78 TYOTOR_STATE=/tmp/tyt/gui.json XDG_RUNTIME_DIR=/tmp/tyt/run \
+       DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent TYOTOR_DEBUG=1
+# gui.json: own state, settings.tmuxSocket "tyt-gui" (NOT "tyotor"), a "fake" bash profile for agents
+src-tauri/target/release/tyotor > /tmp/tyt/dbg.log 2>&1 &
+xdotool …; import -window root shot.png   # drive and screenshot; read the PNG
+grep "\[ui\]" /tmp/tyt/dbg.log            # invoke("debug_log",{msg}) shows here when TYOTOR_DEBUG=1
+```
+Rules learned the hard way:
+- **Never** use `tmux -L tyotor`, `~/.config/tyotor/state.json` or Eric's DISPLAY in tests.
+  `XDG_RUNTIME_DIR` must differ, or the test instance talks to Eric's ctl socket.
+- **`pkill -f "<pattern>"` can kill your own shell** if the pattern appears in the command line. Use
+  `pgrep -f "release/tyoto[r]$"` or `pkill -x Xvfb`. PID 5311 (`parley notify … notify-send`) is
+  **Eric's** notifier; leave it alone.
+- `import` screenshots land about 1 s late. Sleep before reading.
+- In Xvfb the Tauri window is 1600×1000; keep the screen at least that big, or the bottom is off-screen.
+- Tab positions shift when the active tab changes width. Measure them from a screenshot before clicking.
+- Real Claude in tests: give the agent a valid handle (`work3-agent-…`, or the launch is refused),
+  expect the trust prompt and the "custom API key" prompt (answer **No**), never send a prompt (tokens),
+  and delete `~/.claude/projects/-tmp-…` afterwards.
+
+## 4. Gotchas already solved (don't reintroduce)
+
+| Area | Lesson |
+|---|---|
+| Tauri channels | one `Channel` per `invoke`; Tauri closes a channel when its Rust side drops |
+| Windows | each session is shown (and its pty owned) by exactly one window (`ownerOf`). Moves use `pty_rebind` (buffered sink) and never restart |
+| tmux nesting | clear `$TMUX` before `attach` (Reach entry session) |
+| WebKitGTK DnD | needs `-webkit-user-drag: element`. Don't re-render a drag source mid-drag (renders are held while `dragType`). WebKit reports `dragstart` at the press point, so measure movement from `mousemove`. 8 px threshold. Activate tabs on **mousedown** |
+| GTK overlay scrollbar | it shows over overflowing rows on hover and **eats clicks**. Hide scrollbars on tab rows; the wheel scrolls sideways |
+| Native tooltips | ugly on XFCE; avoid `title` on tabs |
+| Clipboard | WebKit rejects `navigator.clipboard` writes without a user gesture. Use `clipboard_write/read` (arboard). Copies strip trailing spaces/newlines; pastes strip trailing newlines; `Ctrl+Shift+V` must `preventDefault` (otherwise it pastes twice) |
+| Right-click | plain = terminal/app (copies a selection); Shift/Alt = Tyotor menu; tmux `MouseDown3Pane` menu unbound |
+| Hidden sidebar | grid column `1fr` (a 0 px column swallowed the stage) |
+| Double open | never resume a conversation that a live Claude pid file holds (`pty::plan` guard) |
+| Claude background jobs | `claude agents --json` kind `background`: Eric's **cron jobs**. Show read-only, attach only, never stop or resume; `scan` skips them |
+| Codex | resume flags differ; `scan` reproduces each conversation's original permission mode |
+| Retention | Eric set `cleanupPeriodDays: 36500` (backup `settings.json.bak-pre-cleanup`) |
+
+## 5. Current state (all pushed; last commit at time of writing: `b98c1a5`)
+
+Done: everything in REQUIREMENTS G1–G10, plus roadmap **Batch 1** (palette, scrollback search,
+needs-you detection, cost/context meters), **Batch 2** (scheduled prompts, mission control,
+Claude background jobs) and the UX fixes listed above. Eric's deck: 42 sessions, 9 workspaces,
+19 projects (Default workspace last).
+
+Small pending item for Eric: after he restarts on the latest build, remove the 3 background-job entries
+that were imported by mistake:
+`for s in e5965816 25fb05e3 5befce6d; do tyotor remove --sid $s; done`
+
+## 6. Work queue (priority order)
+
+### P1: Parley identity check-in (unblocked: Parley v0.3.1 is live on :8890)
+Contract (from @work3-agent-ai#6, the Parley maintainer, room `tyotor`):
+- `POST /checkin {real_id, name, job_description, pane_id, resume?, legacy_handle?}` →
+  `{handle, real_id, badge, negotiated, lease_expires, rooms:[{conv,unread}]}`
+- `POST /heartbeat {real_id, pane_id}` → `{ok, lease_expires}` or `{ok:false, reason}` (re-checkin)
+- `POST /release {real_id, pane_id}` (on hibernate/stop); `PUT /agents/<real_id> {name, job_description}`
+  on edits; `GET /agents/<real_id>`.
+- Box token auth (from `~/.config/parley/hook.env`); real_id must be `<box>` or `<box>-…`. Lease TTL 600 s.
+Implement:
+1. Session gets `realId` (default = handle without `#N`; for renamed agents `<box>-agent-<slug>`).
+   `pane_id = session.id`.
+2. **Before every spawn** (GUI `pty_spawn` path and headless `start_one`): checkin with a 2 s timeout.
+   Export the returned `handle` as `PARLEY_AGENT`; store `realId` if negotiated. On failure, use the stored
+   handle and mark the pane "identity unverified" (chip); retry later.
+3. Send `legacy_handle` = `session.legacyHandle` **once** (the field already exists; it is set on rename),
+   then clear it.
+4. Heartbeat every 90 s from the Rust watcher for running agents; `/release` on hibernate/stop.
+5. `PUT /agents/<real_id>` when name/job is edited (Tyotor is authoritative).
+6. Then tell Eric that **renames are safe** (traders: trader#3 → trader-fx and so on keep their rooms).
+Also on the Parley side: `/box/rooms` and `/whoami` are wired; watched panes run with `PARLEY_STOP_MODE=off`.
+
+### P2: Reach Sessions integration (Reach test build 2.6.36-sessions1 runs on work3)
+Reach reads **generic** tmux options (no Tyotor names in Reach). On every `-L tyotor` session set:
+- `@reach_label` = agent name
+- `@reach_path` = `Workspace/Project/Group` (segments without `/`, at most 4 levels, 64 chars each)
+- `@reach_activity` = unix seconds of the last *real* activity (from the busy/idle watcher, not repaints)
+On the default-server `tyotor` console session: `@reach_pin 1`, `@reach_label "Tyotor console"`
+(optionally `@reach_pin 2` on `tyotor.supervisor`). Keep them updated on rename, move or activity
+(throttle to about one `tmux set-option` per agent per change). `@tyotor_name/@tyotor_agent/@tyotor_id`
+already exist.
+**Answer Reach's three questions in room `tyotor`:**
+1. Yes, sessions move between groups, projects and workspaces (drag & drop), so don't cache the path.
+2. Names may repeat across workspaces; the tmux session name is the unique key.
+3. Activity-only ordering is fine.
+Later: the JSON API for a native Reach view (sketch already posted in the room; mission control has
+the data).
+
+### P3: Headless scheduling
+Scheduled prompts only run while the GUI is open. Add a small daemon mode (`tyotor restore --daemon`,
+or the supervisor console process) that evaluates `schedules` for agents when **no GUI owns the ctl
+socket**. Delivery goes through `tmux send-keys`, with idle detection from Claude pid-file status or
+screen activity (`capture-pane`). Reuse the cron semantics from `src/cron.ts` (port to Rust, or keep
+the same rules). Log to `schedLog`.
+
+### P4: Roadmap Batch 3 (see `ROADMAP.md` for the table)
+Suggested order: #2 search across all conversations (Eric needed it for aiit/ft-it), #11 team
+templates, #8 output triggers, #12 fork conversation (`--fork-session`), #10 git worktree per agent,
+#4 drop-down quick terminal, #14 recording, #15 image paste, #13 multi-machine deck.
+
+### P5: Housekeeping
+- `@xterm/addon-clipboard` is not needed: OSC 52 is handled manually.
+- macOS: `/proc` and xdotool-only code paths (discover.rs, extras.rs desktops) need `sysinfo`/AppleScript.
+- `csp: null` in `tauri.conf.json`: tighten before a public release.
+- ARCHITECTURE.md §2–9 predate Batch 1/2; refresh the code map and the watcher/usage sections.
+
+## 7. People and channels
+- **Parley room `tyotor`** (gateway `$PARLEY_GW` from `~/.config/parley/hook.env`, port 8890). Tyotor
+  dev posts as `work3-tyotor-dev`. Members: `work3-agent-ai#6` (Parley maintainer) and
+  `work3-agent-reach#7` (Reach chief). Read with `GET /poll?room=tyotor` and post with
+  `POST /rooms/tyotor/messages {body}` (see the agent-comms-http skill).
+- Eric decides releases (Reach, Parley) and anything that changes his live agents. **Never stop his
+  agents or background jobs without asking.**

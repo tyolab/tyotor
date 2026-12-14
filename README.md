@@ -25,7 +25,7 @@ Gemini, opencode, Kimi, pi, aider or anything else.
 - **Mission control** (`Ctrl+Shift+M`): every agent at a glance, plus Claude's own background jobs.
 - **Import** agents already running in Terminator (or anywhere) with their ids and handles.
 
-Docs: [requirements](docs/REQUIREMENTS.md) · [design & architecture](docs/ARCHITECTURE.md)
+Docs: [requirements](docs/REQUIREMENTS.md) · [design & architecture](docs/ARCHITECTURE.md) · [roadmap](docs/ROADMAP.md) · [handover](docs/HANDOVER.md)
 
 ## Dev
 
