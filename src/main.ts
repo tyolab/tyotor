@@ -1815,7 +1815,6 @@ function renderSessionTabs() {
       const rt = RT.get(id);
       const t = h("div", {
         class: `stab ${id === solo ? "active" : ""} ${rt?.attention ? "attention" : ""}`,
-        title: `${handle(s)} · ${proj(s.projectId)?.name ?? ""}${s.group ? " / " + s.group : ""}\nCtrl+Tab / Ctrl+Shift+Tab`,
         onmousedown: (e: MouseEvent) => e.button === 0 && setFocus(id), oncontextmenu: (e: MouseEvent) => sessMenu(e, s),
         onauxclick: (e: MouseEvent) => e.button === 1 && s.profile === "shell" && closePane(s),
       }, [dot(id), h("span", { class: "stab-n" }, [s.hibernated ? `💤 ${s.name}` : s.name]), s.watch?.on ? h("span", { class: "eye-s" }, ["👁"]) : ""]);
@@ -1866,7 +1865,6 @@ function renderTabs() {
         // turns into a drag and never produces "click"
         onmousedown: (e: MouseEvent) => e.button === 0 && activate(vt.key), ondblclick: () => vt.w && renameWorkspace(vt.w),
         oncontextmenu: (e: MouseEvent) => (vt.w ? wsMenu(e, vt.w) : projectMenu(e, proj(vt.key)!)),
-        title: `Ctrl+Alt+${i + 1}`,
       }, [vt.name, h("span", { class: "tab-n" }, [waiting ? `⏳${waiting} ` : "", busy ? `${busy}⚡/${list.length}` : `${list.length}`])]);
       if (vt.w) {
         const w = vt.w;
