@@ -79,6 +79,14 @@ export function defaultState(): AppState {
         "[tyotor watch] New Parley message(s) in {rooms}. Catch up on those rooms now (newest first) and reply in the room only where you are addressed or your role is needed. If nothing needs you, do not post — just say \"nothing for me\".",
       watchMinSec: 60,
       watchMaxPerHour: 12,
+      waitPatterns: [
+        "Do you want to (proceed|make this edit|create|run|allow|overwrite|delete)",
+        "❯\\s*1\\.\\s*Yes",
+        "\\((y/n|Y/n|y/N)\\)|\\[(y/N|Y/n)\\]",
+        "Allow (this )?command\\?|Approve (this|the) (command|change|action)",
+        "Press Enter to (confirm|continue|approve)",
+        "Waiting for (your )?(approval|confirmation|input)",
+      ],
       fontSize: 13,
       scrollback: 1500,
       autoHibernateMin: 0,
@@ -99,6 +107,7 @@ export function migrate(s: Partial<AppState>): AppState {
     out.toolbar.push(...DEFAULT_TOOLBAR.filter((b) => b.action === "watch-on" || b.action === "watch-off"));
   for (const b of out.toolbar) if ((b.action as string) === "rejoin-rooms") (b.action = "join-intended"), (b.label = "Join intended rooms");
   if (!out.workspaces.length) out.workspaces = d.workspaces;
+  if (!out.settings.waitPatterns?.length) out.settings.waitPatterns = d.settings.waitPatterns;
   out.sessions = out.sessions.map((x, i) => Object.assign({ rooms: [], args: [], autostart: true, order: i }, x));
   // hierarchy: every workspace has a default project; every session belongs to a project
   out.projects = out.projects ?? [];

@@ -381,3 +381,21 @@ pub fn find_project_dir(name: String) -> Option<String> {
     hits.sort_by_key(|p| (!claude.join(enc(p)).exists(), std::cmp::Reverse(active(p)), p.components().count()));
     hits.first().map(|p| p.display().to_string())
 }
+
+// ---------------------------------------------------------------- scrollback search (tmux)
+
+/// Search a tmux-backed pane's history (tmux owns the scrollback there).
+/// op: "find" (start, backward from the bottom), "next" (older), "prev" (newer), "close".
+#[tauri::command]
+pub fn tmux_search(name: String, tmux_socket: Option<String>, op: String, text: Option<String>) {
+    let t = format!("={name}:");
+    let mut c = Command::new("tmux");
+    c.args(crate::pty::tmux_base(&tmux_socket));
+    match op.as_str() {
+        "find" => c.args(["copy-mode", "-t", &t, ";", "send-keys", "-X", "-t", &t, "search-backward-text", text.as_deref().unwrap_or("")]),
+        "next" => c.args(["send-keys", "-X", "-t", &t, "search-again"]),
+        "prev" => c.args(["send-keys", "-X", "-t", &t, "search-reverse"]),
+        _ => c.args(["send-keys", "-X", "-t", &t, "cancel"]),
+    };
+    let _ = c.stderr(Stdio::null()).status();
+}

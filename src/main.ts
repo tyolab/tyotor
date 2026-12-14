@@ -3,6 +3,7 @@ import "./style.css";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { WebLinksAddon } from "@xterm/addon-web-links";
+import { SearchAddon } from "@xterm/addon-search";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { emit, listen } from "@tauri-apps/api/event";
 import { getCurrentWindow, LogicalPosition, LogicalSize } from "@tauri-apps/api/window";
@@ -22,10 +23,13 @@ interface Runtime {
   /** created on start, disposed on stop/hibernate — stopped panes cost ~nothing */
   term?: Terminal;
   fit?: FitAddon;
+  search?: SearchAddon;
   pane: HTMLElement;
   body: HTMLElement;
   running: boolean;
-  status: "idle" | "busy" | "exited" | "stopped" | "starting" | "hibernated";
+  status: "idle" | "busy" | "exited" | "stopped" | "starting" | "hibernated" | "waiting";
+  /** a prompt on screen is waiting for a human (permission dialog, y/n…) */
+  waiting?: boolean;
   idleSince: number;
   /** last time the user typed into this pane — watch never types over a human */
   lastInput: number;
@@ -398,6 +402,9 @@ function ensureTerm(s: Session): Terminal {
   const fit = new FitAddon();
   term.loadAddon(fit);
   term.loadAddon(new WebLinksAddon());
+  const search = new SearchAddon();
+  term.loadAddon(search);
+  rt.search = search;
   rt.body.replaceChildren();
   term.open(rt.body);
   term.onData((d) => {
@@ -449,7 +456,7 @@ function disposeTerm(s: Session) {
   const rt = RT.get(s.id);
   if (!rt?.term) return;
   rt.term.dispose();
-  rt.term = rt.fit = undefined;
+  rt.term = rt.fit = rt.search = undefined;
   placeholder(s);
 }
 
@@ -619,7 +626,7 @@ listen<LiveAgent[]>("agent-info", (ev) => {
     if (!rt.running) continue;
     const was = rt.status;
     const st = rt.live?.status;
-    rt.status = st === "busy" || st === "idle" ? st : Date.now() - rt.lastOut < 2500 ? "busy" : "idle";
+    rt.status = rt.waiting ? "waiting" : st === "busy" || st === "idle" ? st : Date.now() - rt.lastOut < 2500 ? "busy" : "idle";
     if (was === "busy" && rt.status === "idle" && id !== focusedId) rt.attention = true;
     if (was !== rt.status) (dirty = true), (rt.idleSince = Date.now());
   }
@@ -631,6 +638,12 @@ listen<LiveAgent[]>("agent-info", (ev) => {
 setInterval(() => {
   let dirty = false;
   for (const [id, rt] of RT) {
+    checkWaiting(id, rt);
+    if (rt.waiting) {
+      if (rt.status !== "waiting") (rt.status = "waiting"), (dirty = true);
+      continue;
+    }
+    if (rt.status === "waiting") (rt.status = "idle"), (dirty = true);
     if (!rt.running || rt.live?.status) continue;
     const st = Date.now() - rt.lastOut < 2500 ? "busy" : "idle";
     if (st !== rt.status) {
@@ -774,6 +787,177 @@ function roomChips(s: Session, max = 6): HTMLElement {
   }
   if (names.length > max) box.appendChild(h("span", { class: "chip more", title: names.slice(max).join(", ") }, [`+${names.length - max}`]));
   return box;
+}
+
+// ---------------------------------------------------------------- command palette (Ctrl+Shift+P)
+
+interface PItem { kind: "agent" | "workspace" | "project" | "action"; label: string; hint: string; run: () => void }
+
+/** subsequence fuzzy score (higher = better), null = no match */
+function fuzzy(q: string, text: string): number | null {
+  if (!q) return 0;
+  const t = text.toLowerCase();
+  let score = 0, ti = 0, run = 0;
+  for (const ch of q.toLowerCase()) {
+    const i = t.indexOf(ch, ti);
+    if (i < 0) return null;
+    run = i === ti ? run + 1 : 0;
+    score += 1 + run * 2 + (i === 0 || /[\s\-_/.#@]/.test(t[i - 1]) ? 3 : 0);
+    ti = i + 1;
+  }
+  return score - t.length * 0.01;
+}
+
+function paletteItems(): PItem[] {
+  const f = sess(focusedId);
+  const items: PItem[] = [];
+  for (const s of S.sessions) {
+    const st = s.hibernated ? "asleep" : RT.get(s.id)?.status ?? (mine(s) ? "stopped" : "other window");
+    items.push({ kind: "agent", label: s.name, hint: `${handle(s)} · ${proj(s.projectId)?.name ?? ""} / ${ws(s.workspaceId)?.name ?? ""} · ${st}`, run: () => setFocus(s.id) });
+  }
+  for (const w of S.workspaces) items.push({ kind: "workspace", label: w.name, hint: `${inWs(w.id).length} agents`, run: () => activate(w.id) });
+  for (const p of S.projects.filter((x) => !x.isDefault))
+    items.push({ kind: "project", label: p.name, hint: `${ws(p.workspaceId)?.name ?? ""} · ${p.cwd}`, run: () => { const first = inProject(p.id)[0]; first ? setFocus(first.id) : activate(p.workspaceId); } });
+  const act = (label: string, hint: string, run: () => void) => items.push({ kind: "action", label, hint, run });
+  act("Restore all", "start every autostart agent (all windows)", () => (emit("restore-all"), restoreAll()));
+  act("New agent…", "Ctrl+Shift+A", () => editSession(undefined, S.activeWorkspace));
+  act("New shell (split right)", "Ctrl+Shift+E", () => newShell(focusedId, "row"));
+  act("New shell (split down)", "Ctrl+Shift+O", () => newShell(focusedId, "column"));
+  act("Toggle tab view / split view", "Ctrl+Shift+L", () => setViewMode(viewMode() === "tabs" ? "split" : "tabs"));
+  act("Toggle sidebar", "Ctrl+Shift+B", toggleSidebar);
+  act("Search scrollback", "Ctrl+Shift+F", () => f && openSearch(f));
+  act("Import running agents…", "", importDialog);
+  act("Settings…", "", settingsDialog);
+  act("New workspace…", "Ctrl+Shift+T", addWorkspace);
+  act("Broadcast: off", "Alt+O", () => setBroadcast("off"));
+  act("Broadcast: group", "Alt+G", () => setBroadcast("group"));
+  act("Broadcast: all", "Alt+A", () => setBroadcast("all"));
+  if (f) {
+    act(`Restart ${f.name}`, "resume the same conversation", () => restart(f));
+    act(`Hibernate ${f.name}`, "free its memory", () => hibernate(f));
+    act(`${f.watch?.on ? "Stop watching" : "Watch"} rooms: ${f.name}`, "", () => setWatch(f, !f.watch?.on));
+    act(`Edit ${f.name}…`, "rename, rooms, job", () => editSession(f));
+    act(`Move ${f.name} to group…`, "", () => moveToGroupDialog(f));
+    act(`Open project ${proj(f.projectId)?.name} in its own window`, "", () => popOut("project", f.projectId));
+  }
+  return items;
+}
+
+function openPalette() {
+  document.querySelector(".palette-wrap")?.remove();
+  const all = paletteItems();
+  const input = h("input", { placeholder: "jump to an agent, project, workspace — or run an action…" }) as HTMLInputElement;
+  const list = h("div", { class: "pal-list" });
+  let shown: PItem[] = [], sel = 0;
+  const icon = { agent: "●", workspace: "▤", project: "▸", action: "›" } as const;
+  const draw = () => {
+    const q = input.value.trim();
+    shown = all
+      .map((it) => ({ it, sc: Math.max(fuzzy(q, it.label) ?? -1e9, (fuzzy(q, it.hint) ?? -1e9) - 5) }))
+      .filter((x) => x.sc > -1e8)
+      .sort((a, b) => b.sc - a.sc || (a.it.kind === "agent" ? -1 : 1))
+      .slice(0, 40)
+      .map((x) => x.it);
+    sel = Math.min(sel, Math.max(0, shown.length - 1));
+    list.replaceChildren(...shown.map((it, i) => h("div", { class: `pal-item ${i === sel ? "sel" : ""}`, onmousedown: (e: MouseEvent) => (e.preventDefault(), pick(i)) }, [
+      h("span", { class: `pal-ic ${it.kind}` }, [icon[it.kind]]), h("span", { class: "pal-label" }, [it.label]), h("span", { class: "pal-hint" }, [it.hint]),
+    ])));
+    list.querySelector(".sel")?.scrollIntoView({ block: "nearest" });
+  };
+  const close = () => wrap.remove();
+  const pick = (i: number) => { const it = shown[i]; close(); it?.run(); };
+  input.addEventListener("input", () => ((sel = 0), draw()));
+  input.addEventListener("keydown", (e) => {
+    e.stopPropagation();
+    if (e.key === "ArrowDown") (sel = Math.min(sel + 1, shown.length - 1)), draw(), e.preventDefault();
+    else if (e.key === "ArrowUp") (sel = Math.max(sel - 1, 0)), draw(), e.preventDefault();
+    else if (e.key === "Enter") pick(sel);
+    else if (e.key === "Escape") close(), RT.get(focusedId || "")?.term?.focus();
+  });
+  const wrap = h("div", { class: "palette-wrap", onmousedown: (e: MouseEvent) => e.target === wrap && close() }, [h("div", { class: "palette" }, [input, list])]);
+  document.body.appendChild(wrap);
+  draw();
+  input.focus();
+}
+
+// ---------------------------------------------------------------- scrollback search (Ctrl+Shift+F)
+
+function openSearch(s: Session) {
+  const rt = RT.get(s.id);
+  if (!rt?.term) return;
+  const tm = !!s.tmuxName && (s.backend || S.settings.backend) === "tmux";
+  let bar = rt.pane.querySelector<HTMLElement>(".searchbar");
+  if (bar) return void bar.querySelector("input")!.focus();
+  const opts = { decorations: { matchOverviewRuler: "#f0b45a", activeMatchColorOverviewRuler: "#5fd7af", matchBackground: "#f0b45a55", activeMatchBackground: "#5fd7af88" } };
+  const input = h("input", { placeholder: tm ? "search history (tmux)…" : "search scrollback…" }) as HTMLInputElement;
+  const info = h("span", { class: "hint" }, [""]);
+  let started = false;
+  const go = (dir: "next" | "prev") => {
+    const q = input.value;
+    if (!q) return;
+    if (tm) {
+      // tmux keeps the history: drive its copy-mode search (older = next)
+      invoke("tmux_search", { name: s.tmuxName, tmuxSocket: S.settings.tmuxSocket, op: started ? dir : "find", text: q });
+      started = true;
+    } else {
+      const ok = dir === "next" ? rt.search!.findPrevious(q, opts) : rt.search!.findNext(q, opts);
+      info.textContent = ok ? "" : "no match";
+    }
+  };
+  const close = () => {
+    if (tm && started) invoke("tmux_search", { name: s.tmuxName, tmuxSocket: S.settings.tmuxSocket, op: "close" });
+    rt.search?.clearDecorations();
+    bar!.remove();
+    rt.term?.focus();
+  };
+  input.addEventListener("input", () => (started = false, tm || go("next")));
+  input.addEventListener("keydown", (e) => {
+    e.stopPropagation();
+    if (e.key === "Enter") go(e.shiftKey ? "prev" : "next");
+    if (e.key === "Escape") close();
+  });
+  bar = h("div", { class: "searchbar" }, [
+    input,
+    h("button", { title: "older (Enter)", onclick: () => go("next") }, ["↑"]),
+    h("button", { title: "newer (Shift+Enter)", onclick: () => go("prev") }, ["↓"]),
+    info,
+    h("button", { title: "close (Esc)", onclick: close }, ["✕"]),
+  ]);
+  rt.pane.appendChild(bar);
+  input.focus();
+}
+
+// ---------------------------------------------------------------- "needs you" detection
+
+let waitRe: RegExp[] = [], waitSrc = "";
+function waitRegexes(): RegExp[] {
+  const src = S.settings.waitPatterns.join("\n");
+  if (src !== waitSrc) {
+    waitSrc = src;
+    waitRe = S.settings.waitPatterns.flatMap((p) => { try { return [new RegExp(p, "i")]; } catch { return []; } });
+  }
+  return waitRe;
+}
+
+/** visible screen text (what a human would be looking at) */
+function screenText(rt: Runtime): string {
+  const t = rt.term;
+  if (!t) return "";
+  const b = t.buffer.active;
+  const out: string[] = [];
+  for (let y = b.viewportY; y < b.viewportY + t.rows; y++) out.push(b.getLine(y)?.translateToString(true) ?? "");
+  return out.join("\n");
+}
+
+function checkWaiting(id: string, rt: Runtime) {
+  if (!rt.running || !rt.term) return void (rt.waiting = false);
+  const res = waitRegexes();
+  const w = res.length > 0 && res.some((r) => r.test(screenText(rt)));
+  if (w && !rt.waiting) {
+    const s = sess(id);
+    if (s) notifyPane(s, `${s.name} needs you`, "waiting for your answer on screen", "waiting");
+  }
+  rt.waiting = w;
 }
 
 // ---------------------------------------------------------------- notifications & prompt jumps
@@ -1361,18 +1545,20 @@ function renderTabs() {
   const act = activeTab();
   tabsEl.replaceChildren(
     h("button", { class: "tb-side", title: "toggle sidebar (Ctrl+Shift+B)", onclick: toggleSidebar }, ["☰"]),
+    h("button", { class: "tb-side", title: "command palette (Ctrl+Shift+P)", onclick: openPalette }, ["⌘"]),
     h("button", { class: "tb-side", title: viewMode() === "tabs" ? "switch to split view (Ctrl+Shift+L)" : "switch to tab view: one session per tab (Ctrl+Shift+L)",
       onclick: () => setViewMode(viewMode() === "tabs" ? "split" : "tabs") }, [viewMode() === "tabs" ? "▦" : "▭"]),
     ...tabs.map((vt, i) => {
       const list = vt.sessions;
       const busy = list.filter((x) => RT.get(x.id)?.status === "busy").length;
+      const waiting = list.filter((x) => RT.get(x.id)?.waiting).length;
       const att = list.some((x) => RT.get(x.id)?.attention);
       const t = h("div", {
-        class: `tab ${vt.key === act?.key ? "active" : ""} ${att ? "attention" : ""}`,
+        class: `tab ${vt.key === act?.key ? "active" : ""} ${att ? "attention" : ""} ${waiting ? "waiting" : ""}`,
         onclick: () => activate(vt.key), ondblclick: () => vt.w && renameWorkspace(vt.w),
         oncontextmenu: (e: MouseEvent) => (vt.w ? wsMenu(e, vt.w) : projectMenu(e, proj(vt.key)!)),
         title: `Ctrl+Alt+${i + 1}`,
-      }, [vt.name, h("span", { class: "tab-n" }, [busy ? `${busy}⚡/${list.length}` : `${list.length}`])]);
+      }, [vt.name, h("span", { class: "tab-n" }, [waiting ? `⏳${waiting} ` : "", busy ? `${busy}⚡/${list.length}` : `${list.length}`])]);
       if (vt.w) {
         const w = vt.w;
         dragSrc(t, DT.w, w.id);
@@ -1501,6 +1687,7 @@ function focusDir(dx: number, dy: number) {
 
 function renderHeads() {
   if (dragType) return void (renderHeld = true);
+  for (const [, rt] of RT) rt.pane.classList.toggle("waiting", !!rt.waiting);
   for (const [id, rt] of RT) {
     const s = sess(id);
     if (!s) continue;
@@ -1940,6 +2127,7 @@ function settingsDialog() {
   const wmin = h("input", { type: "number", value: String(st.watchMinSec) }) as HTMLInputElement;
   const wmax = h("input", { type: "number", value: String(st.watchMaxPerHour) }) as HTMLInputElement;
   const wprompt = h("textarea", { rows: 3 }, [st.watchPrompt]) as HTMLTextAreaElement;
+  const wpat = h("textarea", { rows: 4, class: "mono", title: "one regex per line, matched against the visible screen" }, [st.waitPatterns.join("\n")]) as HTMLTextAreaElement;
   const ptok = h("input", { value: st.parleyToken, type: "password", placeholder: "box token (empty = hook.env)" }) as HTMLInputElement;
   const stagger = h("input", { type: "number", value: String(st.staggerMs) }) as HTMLInputElement;
   const font = h("input", { type: "number", value: String(st.fontSize) }) as HTMLInputElement;
@@ -1950,6 +2138,7 @@ function settingsDialog() {
   modal("Settings", [
     row("Backend", be), row("tmux socket", sock), row("Restore on launch", restore), row("Stagger (ms)", stagger),
     row("Parley gateway", pgw), row("Parley token", ptok),
+    row("Needs-you patterns", wpat),
     row("Watch: min interval (s)", wmin), row("Watch: max nudges / hour", wmax), row("Watch prompt", wprompt), row("Font size", font),
     row("Scrollback lines", sb), row("Auto-hibernate idle (min)", hib),
     h("p", { class: "hint" }, ["Agent profiles & command bar (placeholders: {sid} {name} {agent} {cwd} · {input} {room} {group})"]), json,
@@ -1963,7 +2152,8 @@ function settingsDialog() {
       return false;
     }
     Object.assign(st, { backend: be.value, tmuxSocket: sock.value.trim(), restoreOnLaunch: restore.checked, parleyGw: pgw.value.trim(), parleyToken: ptok.value.trim(),
-      watchMinSec: Math.max(15, +wmin.value || 60), watchMaxPerHour: Math.max(1, +wmax.value || 12), watchPrompt: wprompt.value.trim() || st.watchPrompt, staggerMs: +stagger.value || 400, fontSize: +font.value || 13,
+      watchMinSec: Math.max(15, +wmin.value || 60), watchMaxPerHour: Math.max(1, +wmax.value || 12), watchPrompt: wprompt.value.trim() || st.watchPrompt,
+      waitPatterns: wpat.value.split("\n").map((x) => x.trim()).filter(Boolean), staggerMs: +stagger.value || 400, fontSize: +font.value || 13,
       scrollback: Math.max(100, +sb.value || 1500), autoHibernateMin: Math.max(0, +hib.value || 0) });
     for (const rt of RT.values()) if (rt.term) (rt.term.options.fontSize = st.fontSize), (rt.term.options.scrollback = st.scrollback);
     save();
@@ -2022,15 +2212,17 @@ function globalKeyImpl(e: KeyboardEvent): boolean {
     case "KeyW": return f && closePane(f), true;
     case "KeyT": return addWorkspace(), true;
     case "KeyX": case "KeyZ": return focusedId && toggleZoom(focusedId), true;
-    case "KeyN": case "KeyP": {
+    case "KeyP": return openPalette(), true; // VS Code / Ghostty / Warp convention
+    case "KeyN": {
       const list = L.leaves(activeTab()?.host.layout);
       const i = list.indexOf(focusedId || "");
-      const n = list[(i + (e.code === "KeyN" ? 1 : -1) + list.length) % list.length];
+      const n = list[(i + 1 + list.length) % list.length];
       if (n) setFocus(n);
       return true;
     }
     case "KeyA": return editSession(undefined, S.activeWorkspace, focusedId ? { at: focusedId, dir: "row" } : undefined), true;
     case "KeyB": return toggleSidebar(), true;
+    case "KeyF": { const f2 = sess(focusedId); if (f2) openSearch(f2); return true; }
     case "KeyL": return setViewMode(viewMode() === "tabs" ? "split" : "tabs"), true;
     case "KeyR": return restoreAll(S.activeWorkspace), true;
   }

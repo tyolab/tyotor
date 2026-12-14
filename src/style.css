@@ -193,3 +193,26 @@ body.tabview #stabs { display: flex; align-items: stretch; }
 /* WebKit(GTK) starts a text selection instead of a drag unless told otherwise */
 [draggable="true"] { -webkit-user-drag: element; -webkit-user-select: none; user-select: none; }
 #sidebar, #tabs, #stabs { -webkit-user-select: none; }
+
+/* scrollback search */
+.pane { position: relative; }
+.searchbar { position: absolute; top: 26px; right: 10px; z-index: 20; display: flex; gap: 4px; align-items: center; background: var(--panel2); border: 1px solid var(--accent); border-radius: 6px; padding: 4px; box-shadow: 0 4px 16px #0008; }
+.searchbar input { width: 220px; padding: 3px 6px; }
+.searchbar button { padding: 1px 6px; }
+
+/* command palette */
+.palette-wrap { position: fixed; inset: 0; z-index: 400; background: #0006; display: flex; justify-content: center; align-items: flex-start; padding-top: 12vh; }
+.palette { width: min(720px, 92vw); background: var(--panel); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 12px 40px #000a; overflow: hidden; }
+.palette input { width: 100%; padding: 12px 14px; font-size: 15px; border: none; border-bottom: 1px solid var(--line); border-radius: 0; background: var(--panel2); outline: none; }
+.pal-list { max-height: 55vh; overflow-y: auto; padding: 4px; }
+.pal-item { display: flex; gap: 10px; align-items: baseline; padding: 6px 10px; border-radius: 6px; cursor: pointer; }
+.pal-item.sel { background: #22304a; }
+.pal-ic { width: 14px; color: var(--dim); text-align: center; }
+.pal-ic.agent { color: var(--accent); }
+.pal-label { white-space: nowrap; }
+.pal-hint { color: var(--dim); font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; text-align: right; }
+
+/* needs-you */
+.dot.waiting { background: var(--busy); box-shadow: 0 0 0 2px #f0b45a66; animation: pulse .7s infinite; }
+.pane.waiting { border-color: var(--busy) !important; box-shadow: inset 0 0 0 1px var(--busy); }
+.tab.waiting .tab-n { color: var(--busy); }

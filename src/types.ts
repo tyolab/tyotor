@@ -135,6 +135,8 @@ export interface Settings {
   watchMinSec: number;
   /** loop guard: max nudges per agent per hour, then watching pauses for that agent */
   watchMaxPerHour: number;
+  /** regexes matched against an agent's visible screen: a match = it is waiting for a human */
+  waitPatterns: string[];
   fontSize: number;
   fontFamily: string;
   /** xterm lines per pane; keep small — tmux / agent resume hold the real history */
