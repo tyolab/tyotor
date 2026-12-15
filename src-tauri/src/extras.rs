@@ -155,7 +155,8 @@ __ty_osc() { if [ -n "$TMUX" ]; then printf '\e]133;%s\a' "$1"; printf '\ePtmux;
 # PS0 runs in a subshell, so keep it stateless: C on every exec, D before every prompt but the first
 __ty_pre() { local s=$?; [ -n "$__ty_up" ] && __ty_osc "D;$s"; __ty_up=1; __ty_osc A; return $s; }
 PROMPT_COMMAND="__ty_pre${PROMPT_COMMAND:+;$PROMPT_COMMAND}"
-PS1="$PS1\[$(__ty_osc B)\]"
+# B goes in plain: the tmux passthrough copy ends in ESC-backslash, which swallowed the closing escape of PS1 (a stray "]" after the prompt)
+PS1="$PS1\[\e]133;B\a\]"
 PS0="${PS0}\$(__ty_osc C)"
 "#;
 

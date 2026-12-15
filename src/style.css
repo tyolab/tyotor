@@ -296,3 +296,8 @@ body.quick #toolbar { display: none; }
 
 /* recording marker */
 .rec { color: var(--bad); font-size: 11px; cursor: pointer; }
+.chip.rbox { border: 1px solid var(--line); color: var(--focus); }
+.rlist { min-height: 60px; max-height: 50vh; overflow: auto; }
+.rlist .err { color: #e06c75; }
+.hostchips { flex-wrap: wrap; gap: 4px; }
+.hostchips .hostchip { font-size: 11px; padding: 1px 7px; }

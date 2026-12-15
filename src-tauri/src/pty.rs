@@ -140,6 +140,9 @@ pub struct SpawnReq {
     pub startup: Option<String>,
     #[serde(default)]
     pub tmux_name: Option<String>,
+    /// a tmux session on another box, shown over ssh (nothing of it runs here)
+    #[serde(default)]
+    pub remote: Option<crate::remote::Remote>,
     #[serde(default)]
     pub env: HashMap<String, String>,
     pub cols: u16,
@@ -459,10 +462,25 @@ pub fn pty_spawn(
         let _ = old.child.kill();
     }
     let use_tmux = settings.backend == "tmux" || req.kind == "attach";
-    let mut p = plan(&req, &settings, use_tmux)?;
-    let identity = identify(&req, &settings, &mut p);
+    let mut p = match &req.remote {
+        // remote pane: no local tmux, no local process besides ssh
+        Some(_) => Plan {
+            cwd: dirs::home_dir().unwrap_or_default().display().to_string(),
+            shell: String::new(),
+            inner: None,
+            sid: None,
+            mode: "remote".into(),
+            env: vec![],
+            tmux_name: None,
+        },
+        None => plan(&req, &settings, use_tmux)?,
+    };
+    let identity = if req.remote.is_some() { None } else { identify(&req, &settings, &mut p) };
     let mut cmd;
-    if let Some(t) = &p.tmux_name {
+    if let Some(r) = &req.remote {
+        cmd = CommandBuilder::new(crate::remote::ssh_bin());
+        cmd.args(crate::remote::attach_args(r)?);
+    } else if let Some(t) = &p.tmux_name {
         if p.mode != "reattach" && p.mode != "attach" {
             tmux_create(&p, &settings, &req.id, req.cols, req.rows)?;
         }
@@ -703,7 +721,7 @@ mod tests {
             id: "s1".into(), kind: "agent".into(), profile: None, name: "trader asx".into(), agent: Some("work3-agent-asx#1".into()),
             real_id: None, job: None, legacy_handle: None,
             cwd: "/tmp".into(), args: v(&["--dangerously-skip-permissions"]), session_id: sid.map(Into::into), fork_of: None, launched_before: before,
-            fresh: false, startup: None, tmux_name: None, env: Default::default(), cols: 80, rows: 24,
+            fresh: false, startup: None, tmux_name: None, remote: None, env: Default::default(), cols: 80, rows: 24,
         }
     }
     fn claude() -> Profile {

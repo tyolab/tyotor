@@ -125,6 +125,7 @@ fn req_for(st: &Value, s: &Value) -> pty::SpawnReq {
         fresh: false,
         startup: s["startup"].as_str().map(String::from),
         tmux_name: s["tmuxName"].as_str().map(String::from),
+        remote: None, // remote panes are ssh clients of the GUI; headless never starts them
         env: HashMap::new(),
         cols: 200,
         rows: 50,

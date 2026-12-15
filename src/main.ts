@@ -11,7 +11,7 @@ import { WebviewWindow } from "@tauri-apps/api/webviewWindow";
 import type { TeamTemplate, TemplateAgent, AppState, Broadcast, Imported, LiveAgent, Peek, Project, ViewMode, WinView, RoomsSnapshot, Session, Target, TLayout, TmuxSession, ToolButton, Workspace } from "./types";
 import * as L from "./layout";
 import * as Cron from "./cron";
-import type { Schedule, Trigger } from "./types";
+import type { Schedule, Trigger, RemoteSession, RemoteBox } from "./types";
 import { baseName, defaultState, ensureDefaultProject, groupFromHandle, migrate } from "./defaults";
 import { h, modal, ask, toast } from "./ui";
 
@@ -674,7 +674,7 @@ async function start(s: Session, opts: { fresh?: boolean; adoptOnly?: boolean } 
         id: s.id, kind, profile, name: s.name, agent: handle(s), realId: realId(s), job: s.job, legacyHandle: s.legacyHandle,
         cwd: s.cwd || HOME, args: s.args,
         sessionId: s.sessionId, forkOf: s.forkOf, launchedBefore: !!s.launchedBefore, fresh: !!opts.fresh,
-        startup: s.startup, tmuxName: s.tmuxName, cols: term.cols, rows: term.rows,
+        startup: s.startup, tmuxName: s.tmuxName, remote: s.remote, cols: term.cols, rows: term.rows,
         // one waker per pane: if Tyotor watches it, Parley's Stop-hook stays quiet
         env: s.watch?.on ? { PARLEY_STOP_MODE: "off" } : {},
       },
@@ -1064,6 +1064,7 @@ function paletteItems(): PItem[] {
   act("Import running agents…", "", importDialog);
   act("New team from template…", "a project with its agents, jobs, rooms and schedules", () => newTeamDialog());
   act("Settings…", "", settingsDialog);
+  act("Remote box… (ssh)", "show tmux sessions / Tyotor agents of another machine as panes", () => remoteDialog());
   act("⚡ Output triggers…", "regex on agent output → highlight / notify / Parley", triggersDialog);
   act("New workspace…", "Ctrl+Shift+T", addWorkspace);
   act("Broadcast: off", "Alt+O", () => setBroadcast("off"));
@@ -1599,6 +1600,69 @@ function attachBgJob(j: BgJob) {
   saveNow();
   renderAll();
   start(s).then(() => setFocus(s.id));
+}
+
+// ---------------------------------------------------------------- remote boxes (ssh)
+
+/** Pick tmux sessions of another machine and show them as panes (ssh attach). */
+function remoteDialog(preset?: string) {
+  const known = [...new Set([...(S.settings.remoteHosts ?? []), ...S.sessions.flatMap((x) => (x.remote ? [x.remote.host] : []))])];
+  const hostIn = h("input", { type: "text", placeholder: "host or user@host (as in ~/.ssh/config)", value: preset ?? known[0] ?? "" }) as HTMLInputElement;
+  const chip = (x: string) => h("button", { class: "hostchip", onclick: () => ((hostIn.value = x), void load()) }, [x]);
+  const chips = h("div", { class: "fr hostchips" }, known.map(chip));
+  invoke<string[]>("remote_hosts").then((hs) => hs.filter((x) => !known.includes(x)).forEach((x) => chips.append(chip(x)))).catch(() => {});
+  const out = h("div", { class: "rlist" }, []);
+  let rows: { r: RemoteSession; on: HTMLInputElement }[] = [];
+  let listed = "";
+  const have = (hn: string, r: RemoteSession) => S.sessions.some((x) => x.remote && x.remote.host === hn && x.remote.tmux === r.tmux && (x.remote.socket || "") === (r.socket || ""));
+  const load = async () => {
+    const hn = hostIn.value.trim();
+    if (!hn) return;
+    out.replaceChildren(h("p", { class: "hint" }, [`asking ${hn}…`]));
+    rows = [];
+    const b = await invoke<RemoteBox>("remote_list", { host: hn }).catch((e) => ({ host: hn, sessions: [], error: String(e) } as RemoteBox));
+    if (hostIn.value.trim() !== hn) return;
+    listed = hn;
+    if (b.error) return out.replaceChildren(h("p", { class: "err" }, [`${hn}: ${b.error}`]), h("p", { class: "hint" }, ["Listing needs key-based login: `ssh ", hn, "` must work in a terminal without a password prompt."]));
+    if (!b.sessions.length) return out.replaceChildren(h("p", {}, [`${hn}: no tmux sessions.`]));
+    rows = b.sessions.map((r) => ({ r, on: h("input", { type: "checkbox", disabled: have(hn, r) }) as HTMLInputElement }));
+    out.replaceChildren(h("table", { class: "imp" }, [
+      h("tr", {}, ["", "name", "server", "running", "dir", ""].map((x) => h("th", {}, [x]))),
+      ...rows.map(({ r, on }) => h("tr", {}, [h("td", {}, [on]), h("td", {}, [r.name || r.tmux, r.agent && r.agent !== r.name ? h("span", { class: "ph" }, [` @${r.agent}`]) : ""]),
+        h("td", { class: "mono" }, [r.socket ? `tmux -L ${r.socket}` : "tmux"]), h("td", { class: "mono" }, [r.command]), h("td", { class: "mono" }, [r.cwd]),
+        h("td", { class: "hint" }, [have(hn, r) ? "on the deck" : r.attached ? "attached elsewhere" : ""])])),
+    ]));
+  };
+  hostIn.addEventListener("keydown", (e) => { if (e.key === "Enter") (e.preventDefault(), e.stopPropagation(), void load()); });
+  modal("Remote box (ssh)", [
+    h("p", { class: "hint" }, ["Shows tmux sessions of another machine as panes: view and type, like sitting in front of it. The agent keeps running there; closing the pane only disconnects. A box that runs Tyotor lists its agents by name. No status, meter, hibernate or schedules for remote panes."]),
+    h("div", { class: "fr" }, [hostIn, h("button", { onclick: () => void load() }, ["List sessions"])]),
+    chips,
+    out,
+  ], () => {
+    const picked = rows.filter((x) => x.on.checked);
+    if (!picked.length) return toast("tick at least one session (press List sessions first)"), false;
+    const wid = S.activeWorkspace || S.workspaces[0].id;
+    let pj = S.projects.find((p) => p.workspaceId === wid && p.name === listed && !p.isDefault);
+    if (!pj) (pj = { id: uid("pj"), name: listed, workspaceId: wid, cwd: "", order: Date.now() }), S.projects.push(pj);
+    const short = listed.replace(/^.*@/, "");
+    let first: Session | undefined;
+    picked.forEach(({ r }, i) => {
+      const s: Session = { id: uid("s"), name: `${r.name || r.tmux} @${short}`, profile: "attach", workspaceId: wid, projectId: pj!.id, group: "", cwd: "", args: [],
+        remote: { host: listed, socket: r.socket || undefined, tmux: r.tmux }, autostart: true, rooms: [], order: Date.now() + i };
+      S.sessions.push(s);
+      const hh = host(s)!;
+      hh.layout = L.split(hh.layout, undefined, s.id, "row");
+      first ??= s;
+      void start(s);
+    });
+    S.settings.remoteHosts = [listed, ...(S.settings.remoteHosts ?? []).filter((x) => x !== listed)].slice(0, 12);
+    saveNow();
+    renderAll();
+    if (first) setFocus(first.id);
+    return true;
+  }, "Add to deck");
+  if (hostIn.value) void load();
 }
 
 // ---------------------------------------------------------------- ⏰ scheduled prompts
@@ -2652,6 +2716,7 @@ function renderHeads() {
       handle(s) !== s.name ? h("span", { class: "ph" }, [`@${handle(s)}`]) : "",
       s.group ? h("span", { class: "pg" }, [s.group]) : "",
       rt.lastExit != null && s.profile === "shell" ? h("span", { class: rt.lastExit ? "exit bad" : "exit", title: "last command exit status" }, [rt.lastExit ? `✗ ${rt.lastExit}` : "✓"]) : "",
+      s.remote ? h("span", { class: "chip rbox", title: `on ${s.remote.host} over ssh · tmux ${s.remote.socket ? "-L " + s.remote.socket + " " : ""}${s.remote.tmux}\nthe agent runs there: closing this pane only disconnects` }, [`⇄ ${s.remote.host}`]) : "",
       s.record ? h("span", { class: "rec", title: `recording to ${(recDirs.get(id) || "~/.local/share/tyotor/recordings").replace(HOME, "~")}\nclick: copy the replay command`, onclick: (e: MouseEvent) => (e.stopPropagation(), copyText(`tyotor play "${s.name}"`), toast("replay command copied")) }, ["⏺"]) : "",
       s.worktree ? h("span", { class: "chip wtc", title: `own git worktree: ${s.worktree.branch} → ${s.worktree.base}\nclick: diff / merge`, onclick: (e: MouseEvent) => (e.stopPropagation(), worktreeDialog(s)) }, [`⎇ ${s.worktree.branch.replace(/^tyotor\//, "")}`]) : "",
       rt.trigHit ? h("span", { class: "chip trig", title: `${rt.trigHit.line}\n${new Date(rt.trigHit.at).toLocaleTimeString()} · click to clear`, onclick: (e: MouseEvent) => (e.stopPropagation(), (rt.trigHit = undefined), renderHeads()) }, [`⚡ ${rt.trigHit.label}`]) : "",

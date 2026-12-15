@@ -259,16 +259,27 @@ and in `headless::start_one`. Tested with stand-ins: file content + replay, UTF-
 restore (new file). **Not verified:** a real Claude TUI recording replayed (size per hour unknown), the
 100 MB roll, pruning by age.
 
-Remaining: **#13 multi-machine deck: NOT started**, it needs Eric's decision first. (#15 image paste is done.)
-Options, smallest first:
-1. *ssh attach*: a pane runs `ssh -t <host> tmux [-L tyotor] attach -t <name>`; a dialog lists a host's tmux
-   sessions (`ssh host tmux ls`) and adds them. View and type only: no status file, meters, hibernate or
-   schedules for remote agents. Needs key-based ssh to each box (not set up for `localhost`, so it could not
-   be tested here without touching another machine).
-2. *Tyotor on every box*: each box runs its own deck headless (`tyotor restore` + `daemon`); this deck shows
-   theirs through `ssh host tyotor list --json` + option 1 for the panes. Needs Tyotor installed per box.
-3. *Parley / tyoman as the transport*: remote status and commands as messages; biggest, and depends on the
-   Parley identity work (P1) being switched on.
+**#13 multi-machine deck (options 1 + 2 of the three, done 2026-12-16)** (`src-tauri/src/remote.rs`, main.ts
+`remoteDialog`). Palette → "Remote box… (ssh)": type a host (buttons for `~/.ssh/config` hosts and recent
+ones), "List sessions" runs one `ssh -o BatchMode=yes <host>` that lists `tmux -L tyotor` and the default
+tmux server; ticked rows become panes (`profile: "attach"` + `remote: {host, socket?, tmux}`, a project named
+after the host). The pane is a local pty running `ssh -t <host> env -u TMUX tmux [-L s] attach-session -t =<name>`;
+no local tmux, `tmuxName` stays unset so no local tmux call ever touches it. A box that runs Tyotor
+(`tyotor restore`) lists its agents by deck name and handle, because Tyotor sets `@tyotor_name` /
+`@tyotor_agent` on its sessions; its `supervisor` / `scheduler` sessions are hidden. `tyotor restore` and the
+scheduler skip remote panes (they are "attach" kind). `TYOTOR_SSH` replaces the ssh binary (tests).
+**tmux >= 3.4 prints control characters in `-F` output escaped (`\037`)**: the parser accepts both forms.
+Tested with a throwaway sshd on 127.0.0.1 (own keys, `SetEnv TMUX_TMPDIR` so its tmux is isolated): list,
+add two panes, typing reaches the remote shell, killed ssh → "process exited (255) ▶ to restart", sessions
+already on the deck are greyed, unreachable host shows the ssh error, GUI restart reconnects, closing the
+GUI leaves the remote sessions running, `tyotor restore` starts nothing for them. 4 unit tests.
+**Not verified:** a real second machine (latency, ssh agent / passphrase keys, a jump host), a real agent
+TUI through the double hop. **Not built:** status dots, meters, hibernate, schedules, triggers-while-closed
+and auto-reconnect for remote panes; option 3 (Parley / tyoman transport) waits for the Parley identity
+check-in. The remote box's own tmux status bar shows unless that box runs Tyotor's tmux server.
+
+Also fixed: a stray `]` after the prompt of bash shell panes under tmux (the OSC 133 "B" mark in PS1 used
+the tmux passthrough copy, whose trailing ESC-backslash broke PS1's closing `\]`).
 
 ### P5: Housekeeping
 - `@xterm/addon-clipboard` is not needed: OSC 52 is handled manually.

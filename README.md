@@ -24,6 +24,8 @@ Gemini, opencode, Kimi, pi, aider or anything else.
 - **⏰ Scheduled prompts**: cron + time zone per agent (e.g. weekdays 09:45 Sydney), idle-only, copy to group/project.
 - **Team templates** (a project's agents, jobs, rooms and schedules, reusable for the next team), **fork a
   conversation** into a sibling agent, **git worktree per agent** with a diff/merge panel.
+- **Remote boxes**: palette → *Remote box… (ssh)* shows tmux sessions (or Tyotor agents) of another machine
+  as panes over ssh.
 - **Output triggers** (regex → highlight / notify / Parley room), **session recording** (`tyotor play`),
   **drop-down quick terminal** (`tyotor --quick` on a global hotkey).
 - **Mission control** (`Ctrl+Shift+M`): every agent at a glance, plus Claude's own background jobs.

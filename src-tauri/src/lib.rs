@@ -5,6 +5,7 @@ mod headless;
 mod parley;
 mod pty;
 mod rec;
+mod remote;
 mod scan;
 mod sched;
 mod search;
@@ -379,6 +380,8 @@ pub fn run() {
             extras::session_peek,
             search::search_conversations,
             rec::record_set,
+            remote::remote_hosts,
+            remote::remote_list,
             worktree::git_info,
             worktree::worktree_add,
             worktree::worktree_status,

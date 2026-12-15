@@ -96,6 +96,8 @@ export interface Session {
   record?: boolean;
   /** the agent works in its own git worktree (folder = cwd) on its own branch */
   worktree?: { repo: string; path: string; branch: string; base: string };
+  /** a tmux session on another box, shown over ssh (profile "attach"; nothing of it runs here) */
+  remote?: { host: string; socket?: string; tmux: string };
   /** conversation this agent was forked from (used until it has a transcript of its own) */
   forkOf?: string;
   autostart: boolean;
@@ -200,6 +202,8 @@ export interface Settings {
   /** recordings: folder (empty = ~/.local/share/tyotor/recordings) and days to keep (0 = forever, default 14) */
   recordDir?: string;
   recordKeepDays?: number;
+  /** boxes used in the Remote box dialog, most recent first */
+  remoteHosts?: string[];
   /** output triggers (regex → notify / highlight / Parley) */
   triggers?: Trigger[];
   /** args every NEW agent of a profile starts with (project args override) */
@@ -316,3 +320,6 @@ export interface RoomsSnapshot {
   identity: Record<string, boolean>;
   batched: boolean;
 }
+
+export interface RemoteSession { socket?: string; tmux: string; attached: boolean; cwd: string; command: string; name?: string; agent?: string }
+export interface RemoteBox { host: string; sessions: RemoteSession[]; error?: string }
