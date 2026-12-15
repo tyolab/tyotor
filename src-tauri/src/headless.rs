@@ -108,7 +108,11 @@ fn req_for(st: &Value, s: &Value) -> pty::SpawnReq {
         kind: kind_of(s).into(),
         profile,
         name: str_(s, "name"),
-        agent: s["agent"].as_str().map(String::from),
+        // the handle Parley issued last time (a valid badge) beats the one typed in the dialog
+        agent: s["liveHandle"].as_str().or(s["agent"].as_str()).map(String::from),
+        real_id: s["realId"].as_str().map(String::from),
+        job: s["job"].as_str().map(String::from),
+        legacy_handle: s["legacyHandle"].as_str().map(String::from),
         cwd: str_(s, "cwd"),
         args: s["args"].as_array().into_iter().flatten().filter_map(|a| a.as_str().map(String::from)).collect(),
         session_id: s["sessionId"].as_str().map(String::from),
@@ -177,11 +181,17 @@ pub fn start_one(st: &mut Value, i: usize) -> Result<(String, Option<std::thread
     let req = req_for(st, &s);
     let mut req = req;
     req.tmux_name = Some(tmux_name_of(&s, &set));
-    let plan = pty::plan(&req, &set, true)?;
+    let mut plan = pty::plan(&req, &set, true)?;
+    // No heartbeat without the GUI: the lease simply lapses after its TTL (the agent keeps
+    // its handle; the GUI renews the lease when it next opens).
+    let identity = if plan.mode != "reattach" && plan.mode != "attach" { pty::identify(&req, &set, &mut plan) } else { None };
     if plan.mode != "reattach" && plan.mode != "attach" {
         pty::tmux_create(&plan, &set, &req.id, req.cols, req.rows)?;
     }
     let ss = &mut st["sessions"][i];
+    if let Some(id) = &identity {
+        apply_identity(ss, id);
+    }
     if let Some(sid) = &plan.sid {
         ss["sessionId"] = json!(sid);
     }
@@ -198,6 +208,31 @@ pub fn start_one(st: &mut Value, i: usize) -> Result<(String, Option<std::thread
         })
     });
     Ok((plan.mode, th))
+}
+
+/// Record a check-in on the session (same fields the GUI writes).
+fn apply_identity(ss: &mut Value, id: &crate::parley::Identity) {
+    if !id.verified {
+        eprintln!("tyotor: {}: Parley identity unverified ({})", str_(ss, "name"), id.error.clone().unwrap_or_default());
+        return;
+    }
+    ss["liveHandle"] = json!(id.handle);
+    if id.negotiated {
+        ss["realId"] = json!(id.real_id);
+    }
+    if id.legacy_sent {
+        if let Some(o) = ss.as_object_mut() {
+            o.remove("legacyHandle");
+        }
+    }
+}
+
+/// The stable Parley id of a session, as `identify` derives it.
+fn real_id_of(s: &Value) -> String {
+    match s["realId"].as_str().filter(|r| !r.is_empty()) {
+        Some(r) => r.to_string(),
+        None => crate::parley::strip_badge(s["agent"].as_str().filter(|a| !a.is_empty()).unwrap_or(s["name"].as_str().unwrap_or(""))).to_string(),
+    }
 }
 
 /// `tyotor restore`: bring back every autostart, non-hibernated session under tmux.
@@ -495,6 +530,7 @@ pub fn console() {
             }
             'h' => {
                 let _ = tmux(&set).args(["kill-session", "-t", &format!("={tname}")]).status();
+                crate::parley::release_blocking(&real_id_of(&s), &id, &set.parley_gw, &set.parley_token);
                 st["sessions"][i]["hibernated"] = json!(true);
                 save(&st);
                 Ok("hibernated".into())

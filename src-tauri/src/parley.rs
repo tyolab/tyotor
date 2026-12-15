@@ -85,7 +85,7 @@ pub async fn parley_rooms(handles: Vec<String>, gw: Option<String>, token: Optio
                 snap.batched = true;
                 snap.box_id = v["box"].as_str().map(String::from);
                 for h in &handles {
-                    let rooms = v["agents"][h].as_array().cloned().unwrap_or_default();
+                    let rooms = v["agents"][h].as_array().cloned().unwrap_or_else(|| sibling_rooms(&v["agents"], h));
                     snap.agents.insert(h.clone(), rooms);
                 }
             }
@@ -175,4 +175,247 @@ pub fn box_rooms_blocking() -> (Option<String>, HashMap<String, Vec<String>>) {
         })
         .unwrap_or_default();
     (v["box"].as_str().map(String::from), map)
+}
+
+// ---------------------------------------------------------------- identity check-in (Parley >= 0.3.1)
+//
+// Parley is the identity authority: before an agent process starts, Tyotor claims its
+// stable `real_id` (lease, ~10 min) and gets the per-run handle `<real_id>#<badge>` to
+// export as PARLEY_AGENT. Leases are kept alive by `heartbeat_tick` and dropped on stop.
+
+/// 'work3-agent-ai#6' -> 'work3-agent-ai' (a slug never contains '#').
+pub fn strip_badge(handle: &str) -> &str {
+    match handle.rsplit_once('#') {
+        Some((base, n)) if !base.is_empty() && !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) => base,
+        _ => handle,
+    }
+}
+
+/// A fresh badge has no membership rows until its first contact with Parley (it then
+/// inherits its real_id's rooms). Until then show the newest sibling badge's rooms.
+fn sibling_rooms(agents: &serde_json::Value, handle: &str) -> Vec<serde_json::Value> {
+    let rid = strip_badge(handle);
+    agents
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(k, _)| strip_badge(k) == rid)
+        .max_by_key(|(k, _)| k.rsplit_once('#').and_then(|(_, n)| n.parse::<u64>().ok()).unwrap_or(0))
+        .and_then(|(_, v)| v.as_array().cloned())
+        .unwrap_or_default()
+}
+
+#[derive(Debug, Clone, Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct Identity {
+    /// Parley confirmed the claim (false = gateway unreachable/refused; stored handle used)
+    pub verified: bool,
+    /// handle to export as PARLEY_AGENT (set when verified)
+    pub handle: Option<String>,
+    pub real_id: String,
+    pub negotiated: bool,
+    /// legacy_handle was delivered: the caller clears it
+    pub legacy_sent: bool,
+    pub error: Option<String>,
+}
+
+#[derive(Clone)]
+struct Lease {
+    real_id: String,
+    name: String,
+    job: Option<String>,
+    verified: bool,
+    gw: Option<String>,
+    token: Option<String>,
+}
+
+/// pane id (session id) -> lease, for the heartbeat
+static LEASES: std::sync::OnceLock<parking_lot::Mutex<HashMap<String, Lease>>> = std::sync::OnceLock::new();
+/// After a failed call, skip check-ins until this instant: restoring 40 agents must not
+/// wait 40 timeouts when the gateway is down.
+static DOWN_UNTIL: parking_lot::Mutex<Option<std::time::Instant>> = parking_lot::Mutex::new(None);
+const CHECKIN_TIMEOUT: Duration = Duration::from_secs(2);
+const DOWN_BACKOFF: Duration = Duration::from_secs(30);
+
+fn leases() -> &'static parking_lot::Mutex<HashMap<String, Lease>> {
+    LEASES.get_or_init(Default::default)
+}
+
+fn send(method: &str, path: &str, body: serde_json::Value, gw: &Option<String>, token: &Option<String>) -> Result<serde_json::Value, String> {
+    let (gw, token) = creds(gw.clone(), token.clone()).ok_or("no Parley credentials")?;
+    if DOWN_UNTIL.lock().map(|t| std::time::Instant::now() < t).unwrap_or(false) {
+        return Err("Parley unreachable (backing off)".into());
+    }
+    let http = ureq::AgentBuilder::new().timeout(CHECKIN_TIMEOUT).build();
+    let res = http.request(method, &format!("{gw}{path}")).set("Authorization", &format!("Bearer {token}")).send_json(body);
+    match res {
+        Ok(r) => {
+            *DOWN_UNTIL.lock() = None;
+            r.into_json().map_err(|e| e.to_string())
+        }
+        // the gateway answered: it's up, it just refused this request
+        Err(ureq::Error::Status(code, r)) => Err(format!("{code}: {}", r.into_string().unwrap_or_default().trim())),
+        Err(e) => {
+            *DOWN_UNTIL.lock() = Some(std::time::Instant::now() + DOWN_BACKOFF);
+            Err(e.to_string())
+        }
+    }
+}
+
+/// Is Parley configured on this box at all? (No credentials = no check-in, no chip.)
+pub fn configured(gw: &Option<String>, token: &Option<String>) -> bool {
+    creds(gw.clone(), token.clone()).is_some()
+}
+
+pub struct Claim<'a> {
+    pub pane_id: &'a str,
+    pub real_id: &'a str,
+    pub name: &'a str,
+    pub job: Option<&'a str>,
+    pub legacy_handle: Option<&'a str>,
+    pub gw: &'a Option<String>,
+    pub token: &'a Option<String>,
+}
+
+/// Blocking (<= 2 s). Claims the real_id for this pane and records the lease for heartbeats.
+pub fn checkin(c: &Claim) -> Identity {
+    let mut body = serde_json::json!({"real_id": c.real_id, "name": c.name, "pane_id": c.pane_id});
+    if let Some(j) = c.job.filter(|j| !j.is_empty()) {
+        body["job_description"] = j.into();
+    }
+    if let Some(l) = c.legacy_handle.filter(|l| !l.is_empty()) {
+        body["legacy_handle"] = l.into();
+    }
+    let mut id = Identity { real_id: c.real_id.to_string(), ..Default::default() };
+    match send("POST", "/checkin", body, c.gw, c.token) {
+        Ok(v) => match (v["handle"].as_str(), v["real_id"].as_str()) {
+            (Some(h), Some(r)) => {
+                id.verified = true;
+                id.handle = Some(h.to_string());
+                id.real_id = r.to_string();
+                id.negotiated = v["negotiated"].as_bool().unwrap_or(false);
+                id.legacy_sent = c.legacy_handle.is_some_and(|l| !l.is_empty());
+            }
+            _ => id.error = Some(format!("unexpected /checkin reply: {v}")),
+        },
+        Err(e) => id.error = Some(e),
+    }
+    leases().lock().insert(
+        c.pane_id.to_string(),
+        Lease { real_id: id.real_id.clone(), name: c.name.to_string(), job: c.job.map(String::from), verified: id.verified, gw: c.gw.clone(), token: c.token.clone() },
+    );
+    id
+}
+
+/// A pane whose agent is already running (reattach): keep its lease alive from now on.
+/// The first heartbeat registers it with Parley if it isn't known there yet.
+pub fn track(pane_id: &str, real_id: &str, name: &str, job: Option<&str>, gw: &Option<String>, token: &Option<String>) {
+    leases().lock().entry(pane_id.to_string()).or_insert(Lease {
+        real_id: real_id.to_string(),
+        name: name.to_string(),
+        job: job.map(String::from),
+        verified: true,
+        gw: gw.clone(),
+        token: token.clone(),
+    });
+}
+
+/// Give the lease back (agent stopped / hibernated). Never blocks the caller.
+pub fn release(pane_id: &str) {
+    if let Some(l) = leases().lock().remove(pane_id) {
+        let pane = pane_id.to_string();
+        std::thread::spawn(move || {
+            let _ = send("POST", "/release", serde_json::json!({"real_id": l.real_id, "pane_id": pane}), &l.gw, &l.token);
+        });
+    }
+}
+
+/// Headless release: no lease table in a one-shot CLI process.
+pub fn release_blocking(real_id: &str, pane_id: &str, gw: &Option<String>, token: &Option<String>) {
+    if configured(gw, token) {
+        let _ = send("POST", "/release", serde_json::json!({"real_id": real_id, "pane_id": pane_id}), gw, token);
+    }
+}
+
+/// Renew every lease (call every ~90 s; TTL is 600 s). Returns panes whose verified
+/// state changed: (pane id, verified).
+pub fn heartbeat_tick() -> Vec<(String, bool)> {
+    let snap: Vec<(String, Lease)> = leases().lock().iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+    let mut changed = vec![];
+    for (pane, l) in snap {
+        let beat = if l.verified {
+            send("POST", "/heartbeat", serde_json::json!({"real_id": l.real_id, "pane_id": pane}), &l.gw, &l.token)
+                .map(|v| v["ok"].as_bool().unwrap_or(false))
+        } else {
+            Ok(false)
+        };
+        let ok = match beat {
+            Ok(true) => true,
+            // unknown to Parley, lease lost, or never verified: claim it again. The agent keeps
+            // the handle it was started with (same real_id), so only the lease matters here.
+            Ok(false) => {
+                let mut body = serde_json::json!({"real_id": l.real_id, "name": l.name, "pane_id": pane});
+                if let Some(j) = l.job.as_deref().filter(|j| !j.is_empty()) {
+                    body["job_description"] = j.into();
+                }
+                // a negotiated answer means another pane holds this real_id: not ours
+                matches!(send("POST", "/checkin", body, &l.gw, &l.token), Ok(v) if v["real_id"].as_str() == Some(l.real_id.as_str()))
+            }
+            // gateway unreachable: a held lease is good for its TTL and the agent's identity
+            // doesn't change, so don't flag every pane on a network blip
+            Err(_) => l.verified,
+        };
+        if ok != l.verified {
+            if let Some(cur) = leases().lock().get_mut(&pane) {
+                cur.verified = ok;
+                changed.push((pane, ok));
+            }
+        }
+    }
+    changed
+}
+
+/// Name / job edited in Tyotor (authoritative): mirror to Parley.
+#[tauri::command]
+pub async fn parley_agent_meta(id: String, real_id: String, name: String, job: Option<String>, gw: Option<String>, token: Option<String>) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        if let Some(l) = leases().lock().get_mut(&id) {
+            l.name = name.clone();
+            l.job = job.clone();
+        }
+        let mut body = serde_json::json!({"name": name});
+        if let Some(j) = job.filter(|j| !j.is_empty()) {
+            body["job_description"] = j.into();
+        }
+        send("PUT", &format!("/agents/{real_id}"), body, &gw, &token).map(|_| ())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn badge_is_stripped_only_when_numeric() {
+        assert_eq!(strip_badge("work3-agent-ai#6"), "work3-agent-ai");
+        assert_eq!(strip_badge("work3-agent-ai"), "work3-agent-ai");
+        assert_eq!(strip_badge("work3"), "work3");
+        assert_eq!(strip_badge("odd#name"), "odd#name");
+        assert_eq!(strip_badge("x#"), "x#");
+    }
+
+    #[test]
+    fn fresh_badge_borrows_newest_sibling_rooms() {
+        let agents = serde_json::json!({
+            "work3-agent-ai#2": [{"conv": "old", "unread": 0}],
+            "work3-agent-ai#6": [{"conv": "tyotor", "unread": 3}],
+            "work3-agent-air#9": [{"conv": "other", "unread": 0}],
+        });
+        let r = sibling_rooms(&agents, "work3-agent-ai#7");
+        assert_eq!(r.len(), 1);
+        assert_eq!(r[0]["conv"], "tyotor");
+        assert!(sibling_rooms(&agents, "work3-agent-zz#1").is_empty());
+    }
 }

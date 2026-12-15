@@ -304,6 +304,16 @@ pub fn run() {
         .manage(mgr.clone())
         .setup(move |app| {
             spawn_watcher(app.handle().clone(), mgr.clone());
+            // Parley leases (TTL 600 s): renew every 90 s, tell the UI when a pane's
+            // identity becomes (un)verified
+            let hb = app.handle().clone();
+            let _ = std::thread::Builder::new().name("parley-hb".into()).stack_size(256 * 1024).spawn(move || loop {
+                std::thread::sleep(Duration::from_secs(90));
+                let changed = parley::heartbeat_tick();
+                if !changed.is_empty() {
+                    let _ = hb.emit("parley-identity", changed.into_iter().map(|(id, verified)| serde_json::json!({"id": id, "verified": verified})).collect::<Vec<_>>());
+                }
+            });
             ctl::serve(app.handle().clone());
             // live Parley pushes (best-effort); killed when the window closes
             if let Some(child) = parley::start_push_sidecar() {
@@ -338,6 +348,7 @@ pub fn run() {
             pty::tmux_rename,
             pty::tmux_list,
             parley::parley_rooms,
+            parley::parley_agent_meta,
             extras::desktop_notify,
             extras::terminator_layouts,
             extras::tmux_prompt_jump,

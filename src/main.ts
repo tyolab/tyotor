@@ -30,6 +30,8 @@ interface Runtime {
   body: HTMLElement;
   running: boolean;
   status: "idle" | "busy" | "exited" | "stopped" | "starting" | "hibernated" | "waiting";
+  /** Parley didn't confirm this pane's identity (gateway down / refused); retried every 90 s */
+  unverified?: boolean;
   /** a prompt on screen is waiting for a human (permission dialog, y/n…) */
   waiting?: boolean;
   idleSince: number;
@@ -328,7 +330,13 @@ listen("restore-all", () => restoreAll());
 const ws = (id?: string) => S.workspaces.find((w) => w.id === id);
 const sess = (id?: string) => S.sessions.find((s) => s.id === id);
 const inWs = (wid: string) => S.sessions.filter((s) => s.workspaceId === wid).sort((a, b) => a.order - b.order);
-const handle = (s: Session) => s.agent || s.name;
+/** the handle typed in the dialog (what the user wants this agent to be called) */
+const wanted = (s: Session) => s.agent || s.name;
+/** the handle the agent actually runs under: Parley's last check-in answer, else `wanted` */
+const handle = (s: Session) => s.liveHandle || wanted(s);
+/** stable Parley identity: no #N badge */
+const realId = (s: Session) => s.realId || wanted(s).replace(/#\d+$/, "");
+const parleyAuth = () => ({ gw: S.settings.parleyGw || null, token: S.settings.parleyToken || null });
 
 /** Parley real-id shape for a name: "<box>-agent-<slug>" ("Trader FX" → "work3-agent-trader-fx"). */
 function handleFor(name: string): string {
@@ -531,8 +539,8 @@ async function start(s: Session, opts: { fresh?: boolean; adoptOnly?: boolean } 
   if (kind === "agent" && !profile) return toast(`${s.name}: unknown profile "${s.profile}"`);
   // Parley anti-spoof: a handle outside the box namespace is silently downgraded to the box id.
   const bx = ROOMS.box;
-  if (!opts.adoptOnly && kind === "agent" && bx && !(handle(s) === bx || handle(s).startsWith(`${bx}-`))) {
-    toast(`${s.name}: Parley handle "${handle(s)}" must be "${bx}" or start with "${bx}-" — edit the agent`);
+  if (!opts.adoptOnly && kind === "agent" && bx && !(wanted(s) === bx || wanted(s).startsWith(`${bx}-`))) {
+    toast(`${s.name}: Parley handle "${wanted(s)}" must be "${bx}" or start with "${bx}-" — edit the agent`);
     return;
   }
   if (s.hibernated && !opts.adoptOnly) (s.hibernated = false), save();
@@ -559,9 +567,10 @@ async function start(s: Session, opts: { fresh?: boolean; adoptOnly?: boolean } 
   if (opts.adoptOnly) return disposeTerm(s);
   rt.status = "starting";
   try {
-    const res = await invoke<{ pid?: number; sessionId?: string; mode: string; command: string; tmuxName?: string }>("pty_spawn", {
+    const res = await invoke<{ pid?: number; sessionId?: string; mode: string; command: string; tmuxName?: string; identity?: Identity }>("pty_spawn", {
       req: {
-        id: s.id, kind, profile, name: s.name, agent: s.agent, cwd: s.cwd || HOME, args: s.args,
+        id: s.id, kind, profile, name: s.name, agent: handle(s), realId: realId(s), job: s.job, legacyHandle: s.legacyHandle,
+        cwd: s.cwd || HOME, args: s.args,
         sessionId: s.sessionId, launchedBefore: !!s.launchedBefore, fresh: !!opts.fresh,
         startup: s.startup, tmuxName: s.tmuxName, cols: term.cols, rows: term.rows,
         // one waker per pane: if Tyotor watches it, Parley's Stop-hook stays quiet
@@ -575,6 +584,7 @@ async function start(s: Session, opts: { fresh?: boolean; adoptOnly?: boolean } 
     rt.status = "busy";
     if (res.sessionId) s.sessionId = res.sessionId;
     if (res.tmuxName) s.tmuxName = res.tmuxName;
+    applyIdentity(s, rt, res.identity);
     s.launchedBefore = true;
     save();
     renderAll();
@@ -586,6 +596,32 @@ async function start(s: Session, opts: { fresh?: boolean; adoptOnly?: boolean } 
     renderAll();
   }
 }
+
+interface Identity { verified: boolean; handle?: string; realId: string; negotiated: boolean; legacySent: boolean; error?: string }
+
+/** Parley's answer to the check-in made just before the process started. */
+function applyIdentity(s: Session, rt: Runtime, id?: Identity) {
+  if (!id) return; // not an agent, Parley not configured, or the agent was already running
+  rt.unverified = !id.verified;
+  if (!id.verified) {
+    invoke("debug_log", { msg: `checkin ${s.name}: ${id.error}` });
+    return;
+  }
+  s.liveHandle = id.handle;
+  if (id.negotiated) {
+    s.realId = id.realId;
+    toast(`${s.name}: "${realId(s)}" is the Parley id now (the requested one is held by another pane)`);
+  }
+  if (id.legacySent) delete s.legacyHandle;
+  refreshRoomsSoon();
+}
+listen<{ id: string; verified: boolean }[]>("parley-identity", (ev) => {
+  for (const c of ev.payload) {
+    const rt = RT.get(c.id);
+    if (rt) rt.unverified = !c.verified;
+  }
+  renderHeads();
+});
 
 /** Wait until the agent's TUI has drawn and gone quiet. */
 async function waitReady(id: string, quietMs = 1500, maxMs = 25000) {
@@ -2072,9 +2108,10 @@ function renderHeads() {
     head.replaceChildren(
       dot(id),
       h("span", { class: "pn", ondblclick: () => editSession(s) }, [s.name]),
-      s.agent && s.agent !== s.name ? h("span", { class: "ph" }, [`@${s.agent}`]) : "",
+      handle(s) !== s.name ? h("span", { class: "ph" }, [`@${handle(s)}`]) : "",
       s.group ? h("span", { class: "pg" }, [s.group]) : "",
       rt.lastExit != null && s.profile === "shell" ? h("span", { class: rt.lastExit ? "exit bad" : "exit", title: "last command exit status" }, [rt.lastExit ? `✗ ${rt.lastExit}` : "✓"]) : "",
+      rt.unverified && rt.running ? h("span", { class: "chip missing", title: `Parley hasn't confirmed "${realId(s)}" for this pane (gateway unreachable or the id was refused). It runs as "${handle(s)}"; Tyotor retries every 90 s.` }, ["⚠ identity unverified"]) : "",
       ROOMS.identity[handle(s)] === false ? h("span", { class: "chip missing", title: `Parley downgraded "${handle(s)}" to the box id — handle must be "${ROOMS.box}" or "${ROOMS.box}-…"` }, ["⚠ identity"]) : "",
       s.profile !== "shell" && s.profile !== "attach" ? roomChips(s) : "",
       h("span", { class: "pm" }, [`${s.profile}${rt.mode ? " · " + rt.mode : ""}`]),
@@ -2321,10 +2358,16 @@ function editSession(s?: Session, wsId?: string, place?: { at: string; dir: "row
     const name = f.name.value.trim();
     if (!name) return toast("name required"), false;
     const renamed = !isNew && name !== cur.name;
-    const oldHandle = handle(cur);
+    const oldHandle = wanted(cur);
     const newHandle = f.agent.value.trim() || name;
     const handleChanged = !isNew && cur.profile !== "shell" && newHandle !== oldHandle;
-    if (handleChanged && !cur.legacyHandle) cur.legacyHandle = oldHandle; // first rename: remember the original
+    const metaChanged = !isNew && cur.profile !== "shell" && (name !== cur.name || (f.job.value.trim() || undefined) !== cur.job);
+    if (handleChanged) {
+      if (!cur.legacyHandle) cur.legacyHandle = handle(cur); // first rename: remember the original
+      // a new identity: claimed at the next start, which then inherits the old one's rooms
+      delete cur.liveHandle;
+      delete cur.realId;
+    }
     if (!isNew && f.ws.value !== cur.workspaceId) { const from = ws(cur.workspaceId); if (from) from.layout = L.remove(from.layout, cur.id); }
     Object.assign(cur, {
       name, agent: f.agent.value.trim() || undefined, profile: f.profile.value, workspaceId: f.ws.value,
@@ -2344,6 +2387,9 @@ function editSession(s?: Session, wsId?: string, place?: { at: string; dir: "row
     save();
     ensureRuntime(cur);
     renderAll();
+    // Tyotor is authoritative for name/job; a changed handle is mirrored by its next check-in
+    if (S.settings.parleyCheckin && metaChanged && !handleChanged && cur.launchedBefore)
+      invoke("parley_agent_meta", { id: cur.id, realId: realId(cur), name: cur.name, job: cur.job ?? null, ...parleyAuth() }).catch((e) => invoke("debug_log", { msg: `parley meta ${cur.name}: ${e}` }));
     if (isNew) start(cur).then(() => setFocus(cur.id));
     else if ((renamed || handleChanged) && RT.get(cur.id)?.running) {
       // the handle is the agent's env, so it needs a restart; resume keeps the conversation
@@ -2512,6 +2558,7 @@ function settingsDialog() {
   const sock = h("input", { value: st.tmuxSocket, placeholder: "tmux -L socket (empty = your default server)" }) as HTMLInputElement;
   const restore = h("input", { type: "checkbox", checked: st.restoreOnLaunch }) as HTMLInputElement;
   const pgw = h("input", { value: st.parleyGw, placeholder: "Parley gateway (empty = ~/.config/parley/hook.env)" }) as HTMLInputElement;
+  const pcheck = h("input", { type: "checkbox", checked: !!st.parleyCheckin, title: "Before an agent starts, claim its stable id from Parley (lease) and run it under the handle Parley returns. Needs Parley >= 0.3.1." }) as HTMLInputElement;
   const wmin = h("input", { type: "number", value: String(st.watchMinSec) }) as HTMLInputElement;
   const wmax = h("input", { type: "number", value: String(st.watchMaxPerHour) }) as HTMLInputElement;
   const wprompt = h("textarea", { rows: 3 }, [st.watchPrompt]) as HTMLTextAreaElement;
@@ -2527,7 +2574,7 @@ function settingsDialog() {
   const row = (l: string, el: HTMLElement) => h("label", { class: "fr" }, [h("span", {}, [l]), el]);
   modal("Settings", [
     row("Backend", be), row("tmux socket", sock), row("Restore on launch", restore), row("Stagger (ms)", stagger),
-    row("Parley gateway", pgw), row("Parley token", ptok),
+    row("Parley gateway", pgw), row("Parley token", ptok), row("Parley identity check-in", pcheck),
     row("New agent default args", dargs),
     row("Needs-you patterns", wpat),
     row("Watch: min interval (s)", wmin), row("Watch: max nudges / hour", wmax), row("Watch prompt", wprompt), row("Font size", font),
@@ -2542,7 +2589,7 @@ function settingsDialog() {
       toast(`invalid JSON: ${e}`);
       return false;
     }
-    Object.assign(st, { backend: be.value, tmuxSocket: sock.value.trim(), restoreOnLaunch: restore.checked, parleyGw: pgw.value.trim(), parleyToken: ptok.value.trim(),
+    Object.assign(st, { backend: be.value, tmuxSocket: sock.value.trim(), restoreOnLaunch: restore.checked, parleyGw: pgw.value.trim(), parleyToken: ptok.value.trim(), parleyCheckin: pcheck.checked,
       watchMinSec: Math.max(15, +wmin.value || 60), watchMaxPerHour: Math.max(1, +wmax.value || 12), watchPrompt: wprompt.value.trim() || st.watchPrompt,
       waitPatterns: wpat.value.split("\n").map((x) => x.trim()).filter(Boolean),
       defaultArgs: Object.fromEntries(dargs.value.split("\n").map((l) => l.split(":")).filter((p) => p.length >= 2 && p[0].trim())

@@ -85,6 +85,14 @@ pub struct Settings {
     /// optional `tmux -L <socket>`; empty = the user's default server (attachable via ssh)
     #[serde(default)]
     pub tmux_socket: Option<String>,
+    /// Parley gateway / box token; empty = ~/.config/parley/hook.env
+    #[serde(default)]
+    pub parley_gw: Option<String>,
+    #[serde(default)]
+    pub parley_token: Option<String>,
+    /// claim identities from Parley before starting agents (off until the user opts in)
+    #[serde(default)]
+    pub parley_checkin: bool,
 }
 fn yes() -> bool {
     true
@@ -104,6 +112,15 @@ pub struct SpawnReq {
     pub name: String,
     #[serde(default)]
     pub agent: Option<String>,
+    /// stable Parley identity to claim (default: the handle without its #N badge)
+    #[serde(default)]
+    pub real_id: Option<String>,
+    /// role brief, mirrored to Parley as job_description
+    #[serde(default)]
+    pub job: Option<String>,
+    /// previous handle after a rename: sent once so the new identity inherits its rooms
+    #[serde(default)]
+    pub legacy_handle: Option<String>,
     pub cwd: String,
     #[serde(default)]
     pub args: Vec<String>,
@@ -132,6 +149,8 @@ pub struct SpawnRes {
     pub mode: String,
     pub command: String,
     pub tmux_name: Option<String>,
+    /// Parley check-in result (agents only, when Parley is configured and a process was started)
+    pub identity: Option<crate::parley::Identity>,
 }
 
 pub fn sh_quote(s: &str) -> String {
@@ -344,6 +363,40 @@ pub fn plan(req: &SpawnReq, settings: &Settings, use_tmux: bool) -> Result<Plan,
     Ok(Plan { cwd, shell, inner, sid, mode, env, tmux_name })
 }
 
+/// Parley identity for a planned launch. A new process claims its real_id first and runs
+/// under the handle Parley returns; an agent that is already running (reattach) keeps its
+/// handle and only has its lease kept alive. On failure the stored handle stays in the
+/// plan and the caller flags the pane "identity unverified".
+pub fn identify(req: &SpawnReq, settings: &Settings, plan: &mut Plan) -> Option<crate::parley::Identity> {
+    use crate::parley;
+    if !settings.parley_checkin || req.kind != "agent" || !parley::configured(&settings.parley_gw, &settings.parley_token) {
+        return None;
+    }
+    let wanted = req.agent.clone().filter(|a| !a.is_empty()).unwrap_or_else(|| req.name.clone());
+    let real = req.real_id.clone().filter(|r| !r.is_empty()).unwrap_or_else(|| parley::strip_badge(&wanted).to_string());
+    if plan.mode == "reattach" || plan.mode == "attach" {
+        parley::track(&req.id, &real, &req.name, req.job.as_deref(), &settings.parley_gw, &settings.parley_token);
+        return None;
+    }
+    let id = parley::checkin(&parley::Claim {
+        pane_id: &req.id,
+        real_id: &real,
+        name: &req.name,
+        job: req.job.as_deref(),
+        legacy_handle: req.legacy_handle.as_deref(),
+        gw: &settings.parley_gw,
+        token: &settings.parley_token,
+    });
+    if let Some(h) = &id.handle {
+        for (k, v) in plan.env.iter_mut() {
+            if k == "PARLEY_AGENT" {
+                *v = h.clone();
+            }
+        }
+    }
+    Some(id)
+}
+
 /// Start the plan as a *detached* tmux session (no client). Used by the GUI before it
 /// attaches, and by headless restore / the console.
 pub fn tmux_create(plan: &Plan, settings: &Settings, id: &str, cols: u16, rows: u16) -> Result<(), String> {
@@ -394,7 +447,8 @@ pub fn pty_spawn(
         let _ = old.child.kill();
     }
     let use_tmux = settings.backend == "tmux" || req.kind == "attach";
-    let p = plan(&req, &settings, use_tmux)?;
+    let mut p = plan(&req, &settings, use_tmux)?;
+    let identity = identify(&req, &settings, &mut p);
     let mut cmd;
     if let Some(t) = &p.tmux_name {
         if p.mode != "reattach" && p.mode != "attach" {
@@ -465,10 +519,11 @@ pub fn pty_spawn(
             _ => return, // replaced by a respawn or killed on purpose
         };
         drop(map);
+        crate::parley::release(&id);
         let _ = app.emit("pty-exit", serde_json::json!({ "id": id, "code": code }));
     });
 
-    Ok(SpawnRes { pid, session_id: sid, mode, command: inner.unwrap_or_default(), tmux_name })
+    Ok(SpawnRes { pid, session_id: sid, mode, command: inner.unwrap_or_default(), tmux_name, identity })
 }
 
 #[tauri::command]
@@ -495,8 +550,13 @@ pub fn pty_kill(
     tmux_name: Option<String>,
     tmux_socket: Option<String>,
 ) -> Result<(), String> {
+    let mut direct = false; // no tmux: killing the pty child kills the agent itself
     if let Some(mut p) = mgr.ptys.lock().remove(&id) {
+        direct = p.tmux.is_none();
         let _ = p.child.kill();
+    }
+    if terminate || direct {
+        crate::parley::release(&id);
     }
     if terminate {
         if let Some(t) = tmux_name {
@@ -557,6 +617,7 @@ mod tests {
     fn req(sid: Option<&str>, before: bool) -> SpawnReq {
         SpawnReq {
             id: "s1".into(), kind: "agent".into(), profile: None, name: "trader asx".into(), agent: Some("work3-agent-asx#1".into()),
+            real_id: None, job: None, legacy_handle: None,
             cwd: "/tmp".into(), args: v(&["--dangerously-skip-permissions"]), session_id: sid.map(Into::into), launched_before: before,
             fresh: false, startup: None, tmux_name: None, env: Default::default(), cols: 80, rows: 24,
         }

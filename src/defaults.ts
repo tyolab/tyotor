@@ -75,6 +75,7 @@ export function defaultState(): AppState {
       joinTemplate: "/join {room}",
       parleyGw: "",
       parleyToken: "",
+      parleyCheckin: false,
       watchPrompt:
         "[tyotor watch] New Parley message(s) in {rooms}. Catch up on those rooms now (newest first) and reply in the room only where you are addressed or your role is needed. If nothing needs you, do not post — just say \"nothing for me\".",
       watchMinSec: 60,

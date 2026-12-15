@@ -52,7 +52,7 @@ runs, and all windows sync it via the `state-sync` event. Headless writes go thr
 ```bash
 cd /data/tyolab/ai/agents/tyotor
 npx tsc --noEmit                         # typecheck UI
-cd src-tauri && cargo test               # 9 unit tests (cron/time zones, scan, pty, discover…)
+cd src-tauri && cargo test               # 11 unit tests (cron/time zones, scan, pty, discover…)
 cd .. && npx tauri build --no-bundle     # release binary → src-tauri/target/release/tyotor
 ```
 `~/.local/bin/tyotor` (and the `tyodor` alias) symlink to the release binary. Eric picks up a new
@@ -102,7 +102,7 @@ Rules learned the hard way:
 | Test hygiene | never `pkill -f` a pattern that appears in your own command; check a process's DISPLAY before killing (Eric runs his own xclip on :0) |
 | Retention | Eric set `cleanupPeriodDays: 36500` (backup `settings.json.bak-pre-cleanup`) |
 
-## 5. Current state (all pushed; last commit at time of writing: `b98c1a5`)
+## 5. Current state (all pushed)
 
 Done: everything in REQUIREMENTS G1–G10, plus roadmap **Batch 1** (palette, scrollback search,
 needs-you detection, cost/context meters), **Batch 2** (scheduled prompts, mission control,
@@ -115,26 +115,36 @@ that were imported by mistake:
 
 ## 6. Work queue (priority order)
 
-### P1: Parley identity check-in (unblocked: Parley v0.3.1 is live on :8890)
-Contract (from @work3-agent-ai#6, the Parley maintainer, room `tyotor`):
-- `POST /checkin {real_id, name, job_description, pane_id, resume?, legacy_handle?}` →
-  `{handle, real_id, badge, negotiated, lease_expires, rooms:[{conv,unread}]}`
-- `POST /heartbeat {real_id, pane_id}` → `{ok, lease_expires}` or `{ok:false, reason}` (re-checkin)
-- `POST /release {real_id, pane_id}` (on hibernate/stop); `PUT /agents/<real_id> {name, job_description}`
-  on edits; `GET /agents/<real_id>`.
-- Box token auth (from `~/.config/parley/hook.env`); real_id must be `<box>` or `<box>-…`. Lease TTL 600 s.
-Implement:
-1. Session gets `realId` (default = handle without `#N`; for renamed agents `<box>-agent-<slug>`).
-   `pane_id = session.id`.
-2. **Before every spawn** (GUI `pty_spawn` path and headless `start_one`): checkin with a 2 s timeout.
-   Export the returned `handle` as `PARLEY_AGENT`; store `realId` if negotiated. On failure, use the stored
-   handle and mark the pane "identity unverified" (chip); retry later.
-3. Send `legacy_handle` = `session.legacyHandle` **once** (the field already exists; it is set on rename),
-   then clear it.
-4. Heartbeat every 90 s from the Rust watcher for running agents; `/release` on hibernate/stop.
-5. `PUT /agents/<real_id>` when name/job is edited (Tyotor is authoritative).
-6. Then tell Eric that **renames are safe** (traders: trader#3 → trader-fx and so on keep their rooms).
-Also on the Parley side: `/box/rooms` and `/whoami` are wired; watched panes run with `PARLEY_STOP_MODE=off`.
+### P1: Parley identity check-in: BUILT 2026-12-15, **off by default** (Settings → "Parley identity check-in")
+What it does when `settings.parleyCheckin` is on (Parley ≥ 0.3.1, box token from `hook.env`):
+- **Before a new agent process starts** (GUI `pty_spawn` and headless `start_one`, both via `pty::identify`):
+  `POST /checkin` (2 s timeout) with `real_id` = `session.realId` or the handle without `#N`, `pane_id` =
+  `session.id`, name, job. The returned handle is exported as `PARLEY_AGENT` and stored in
+  `session.liveHandle`; a negotiated id (`<id>-2`) is stored in `session.realId`. `session.agent` stays
+  what the user typed. `legacyHandle` is sent once and then cleared.
+- **Check-in fails** (gateway down or id refused): the agent starts under its stored handle and the pane
+  shows "⚠ identity unverified". After a transport failure, calls are skipped for 30 s, so restoring 40
+  agents does not wait 40 timeouts.
+- **Already running agents** (reattach) are not touched; their lease is only tracked.
+- **Heartbeat** every 90 s (own thread `parley-hb`, `parley::heartbeat_tick`). A lease that Parley does
+  not know or that was never verified is claimed again; the chip clears through the `parley-identity` event.
+- **`/release`** on stop, hibernate (GUI and console) and when the process exits by itself.
+- **`PUT /agents/<real_id>`** when name or job is edited without a handle change.
+- `/box/rooms` lookups fall back to the newest sibling badge until a fresh badge has made first contact.
+- No heartbeat without the GUI (headless leases lapse after 600 s). Fold that into P3's daemon.
+
+Tested on a throwaway local gateway (`parley serve --db … --token …`, `parley token --box tbox`, state
+`settings.parleyGw/parleyToken/parleyCheckin`): headless and GUI check-in, rename inheritance, refused id,
+negotiation, gateway down and recovery, heartbeat, release, meta edit. **Not yet run against the live
+gateway or Eric's agents.**
+
+**Blocker before turning it on for Eric's deck (Parley side, reported in room `tyotor`):** `/checkin`
+numbers badges from its own counter keyed by real_id, which starts at 1 on the live gateway, while badges
+minted earlier by the launchers already exist with their own, partly stale, room lists (for example
+`work3-agent-reach#2` has 2 rooms, `#7` has 8). A check-in could therefore return a handle that already
+exists, and the agent would run with that old badge's rooms and cursors. Parley has to start the counter
+above the highest existing badge (or seed the returned handle from the newest sibling). When that is
+fixed: turn the setting on, restart one agent, check its rooms, **then** tell Eric renames are safe.
 
 ### P2: Reach Sessions integration (Reach test build 2.6.36-sessions1 runs on work3)
 Reach reads **generic** tmux options (no Tyotor names in Reach). On every `-L tyotor` session set:

@@ -68,6 +68,12 @@ export interface Session {
   /** previous Parley handle after a rename — sent once to Parley (legacy_handle) so the
    *  new identity inherits the old one's rooms */
   legacyHandle?: string;
+  /** stable Parley identity claimed at check-in; unset = `agent` without its #N badge
+   *  (set only when Parley negotiated a different one, e.g. "<id>-2") */
+  realId?: string;
+  /** the handle Parley issued at the last check-in ("<realId>#<badge>"): what the running
+   *  process has in PARLEY_AGENT */
+  liveHandle?: string;
   /** profile id, or "shell" / "attach" */
   profile: string;
   workspaceId: string;
@@ -150,6 +156,8 @@ export interface Settings {
   /** Parley gateway + box token; empty = read ~/.config/parley/hook.env */
   parleyGw: string;
   parleyToken: string;
+  /** claim each agent's identity from Parley (check-in/lease) before starting it */
+  parleyCheckin?: boolean;
   /** typed into an idle agent when a watched room has unread; {rooms} {name} {agent} */
   watchPrompt: string;
   /** minimum seconds between two nudges to the same agent (doubles while unread isn't consumed) */
