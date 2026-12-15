@@ -243,7 +243,7 @@ pub fn tmux_base(socket: &Option<String>) -> Vec<String> {
     }
 }
 
-fn tmux_cmd(socket: &Option<String>) -> Command {
+pub fn tmux_cmd(socket: &Option<String>) -> Command {
     let mut c = Command::new("tmux");
     c.args(tmux_base(socket));
     c.stderr(Stdio::null());

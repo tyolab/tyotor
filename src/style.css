@@ -293,3 +293,6 @@ body.tabview #stabs { display: flex; align-items: stretch; }
 body.quick:not(.quick-side) #app { grid-template-columns: 1fr; }
 body.quick:not(.quick-side) #sidebar { display: none; }
 body.quick #toolbar { display: none; }
+
+/* recording marker */
+.rec { color: var(--bad); font-size: 11px; cursor: pointer; }

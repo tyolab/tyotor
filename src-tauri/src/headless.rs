@@ -203,6 +203,9 @@ pub fn start_one(st: &mut Value, i: usize) -> Result<(String, Option<std::thread
             activity: (plan.mode != "reattach" && plan.mode != "attach").then(now_secs),
         };
         pty::reach_set(&set.tmux_socket, &[opt]);
+        if s["record"] == json!(true) {
+            let _ = crate::rec::set(&set.tmux_socket, t, &str_(&s, "name"), true);
+        }
     }
     let ss = &mut st["sessions"][i];
     if let Some(id) = &identity {

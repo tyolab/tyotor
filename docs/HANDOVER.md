@@ -250,8 +250,16 @@ Test tip: Xvfb has no window manager; start one with
 `HOME=<fake> XDG_RUNTIME_DIR=<scratch> DISPLAY=:78 dbus-run-session -- xfwm4 --compositor=off`
 (Eric's own xfwm4 is the one with `DISPLAY=:0`; never kill by name).
 
-Remaining, suggested order:
-#14 recording, #13 multi-machine deck. (#15 image paste is done.)
+**#14 session recording: BUILT 2026-12-15** (`src-tauri/src/rec.rs`: `tyotor rec` (run by tmux),
+`tyotor play`, `rec::set`, command `record_set`; `Session.record`, `settings.recordDir/recordKeepDays`;
+main.ts `recordApply`, `toggleRecord`). Uses `tmux pipe-pane` and checks `#{pane_pipe}` first: **`pipe-pane -o`
+on an already piped pane closes the pipe**, so never call it blindly. Applied at every GUI start of the agent
+and in `headless::start_one`. Tested with stand-ins: file content + replay, UTF-8 cut at read boundaries
+(unit test), GUI closed, GUI restarted (one file, still piped), session killed (recorder exits), headless
+restore (new file). **Not verified:** a real Claude TUI recording replayed (size per hour unknown), the
+100 MB roll, pruning by age.
+
+Remaining: #13 multi-machine deck (needs a design decision, see below). (#15 image paste is done.)
 
 ### P5: Housekeeping
 - `@xterm/addon-clipboard` is not needed: OSC 52 is handled manually.

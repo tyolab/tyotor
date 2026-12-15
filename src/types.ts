@@ -92,6 +92,8 @@ export interface Session {
   /** the agent's own conversation id (claude/codex/pi …) */
   sessionId?: string;
   launchedBefore?: boolean;
+  /** record everything the pane prints (asciicast files; tmux backend only) */
+  record?: boolean;
   /** the agent works in its own git worktree (folder = cwd) on its own branch */
   worktree?: { repo: string; path: string; branch: string; base: string };
   /** conversation this agent was forked from (used until it has a transcript of its own) */
@@ -195,6 +197,9 @@ export interface Settings {
   watchMaxPerHour: number;
   /** regexes matched against an agent's visible screen: a match = it is waiting for a human */
   waitPatterns: string[];
+  /** recordings: folder (empty = ~/.local/share/tyotor/recordings) and days to keep (0 = forever, default 14) */
+  recordDir?: string;
+  recordKeepDays?: number;
   /** output triggers (regex → notify / highlight / Parley) */
   triggers?: Trigger[];
   /** args every NEW agent of a profile starts with (project args override) */

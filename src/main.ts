@@ -689,6 +689,7 @@ async function start(s: Session, opts: { fresh?: boolean; adoptOnly?: boolean } 
     applyIdentity(s, rt, res.identity);
     reachSent.delete(s.id); // (re)created or reattached: send label + path again
     if (res.mode !== "reattach" && res.mode !== "attach") reachTouch(s.id);
+    if (s.record) recordApply(s, true);
     s.launchedBefore = true;
     save();
     renderAll();
@@ -1074,6 +1075,7 @@ function paletteItems(): PItem[] {
     act(`${f.watch?.on ? "Stop watching" : "Watch"} rooms: ${f.name}`, "", () => setWatch(f, !f.watch?.on));
     act(`Edit ${f.name}…`, "rename, rooms, job", () => editSession(f));
     if (f.worktree) act(`⎇ Worktree of ${f.name}: diff / merge…`, `${f.worktree.branch} → ${f.worktree.base}`, () => worktreeDialog(f));
+    act(f.record ? `⏹ Stop recording ${f.name}` : `⏺ Record ${f.name}`, "everything the pane prints, as asciicast files (tyotor play)", () => toggleRecord(f));
     act(`⑂ Fork ${f.name}…`, "a sibling agent that starts from this conversation", () => forkSession(f));
     act(`Move ${f.name} to group…`, "", () => moveToGroupDialog(f));
     act(`⏰ Schedules for ${f.name}…`, "cron prompts", () => schedulesDialog(f));
@@ -2150,6 +2152,28 @@ function projectMenu(e: MouseEvent, p: Project) {
   ]);
 }
 
+// ---------------------------------------------------------------- session recording (asciicast via tmux pipe-pane)
+
+const recDirs = new Map<string, string>();
+/** tell tmux to (stop) copy(ing) the pane's output into `tyotor rec`; safe to repeat */
+async function recordApply(s: Session, on: boolean, say = false) {
+  if (!s.tmuxName || (s.backend || S.settings.backend) !== "tmux") return say ? toast("recording needs the tmux backend") : undefined;
+  try {
+    const dir = await invoke<string>("record_set", { tmuxName: s.tmuxName, name: s.name, on, tmuxSocket: S.settings.tmuxSocket });
+    recDirs.set(s.id, dir);
+    if (say) toast(on ? `recording ${s.name} → ${dir.replace(HOME, "~")} · replay: tyotor play "${s.name}"` : `recording of ${s.name} stopped (files kept)`);
+  } catch (e) {
+    if (say) toast(`recording: ${e}`);
+  }
+}
+function toggleRecord(s: Session) {
+  s.record = !s.record;
+  save();
+  renderHeads();
+  if (RT.get(s.id)?.running) recordApply(s, s.record, true);
+  else toast(s.record ? `${s.name} will be recorded from its next start` : `${s.name} will not be recorded`);
+}
+
 // ---------------------------------------------------------------- git worktree per agent: diff / merge panel
 
 interface WtStatus { exists: boolean; dirty: string; ahead: number; behind: number; log: string; stat: string; diff: string; truncated: boolean; repoBranch: string; repoDirty: boolean }
@@ -2628,6 +2652,7 @@ function renderHeads() {
       handle(s) !== s.name ? h("span", { class: "ph" }, [`@${handle(s)}`]) : "",
       s.group ? h("span", { class: "pg" }, [s.group]) : "",
       rt.lastExit != null && s.profile === "shell" ? h("span", { class: rt.lastExit ? "exit bad" : "exit", title: "last command exit status" }, [rt.lastExit ? `✗ ${rt.lastExit}` : "✓"]) : "",
+      s.record ? h("span", { class: "rec", title: `recording to ${(recDirs.get(id) || "~/.local/share/tyotor/recordings").replace(HOME, "~")}\nclick: copy the replay command`, onclick: (e: MouseEvent) => (e.stopPropagation(), copyText(`tyotor play "${s.name}"`), toast("replay command copied")) }, ["⏺"]) : "",
       s.worktree ? h("span", { class: "chip wtc", title: `own git worktree: ${s.worktree.branch} → ${s.worktree.base}\nclick: diff / merge`, onclick: (e: MouseEvent) => (e.stopPropagation(), worktreeDialog(s)) }, [`⎇ ${s.worktree.branch.replace(/^tyotor\//, "")}`]) : "",
       rt.trigHit ? h("span", { class: "chip trig", title: `${rt.trigHit.line}\n${new Date(rt.trigHit.at).toLocaleTimeString()} · click to clear`, onclick: (e: MouseEvent) => (e.stopPropagation(), (rt.trigHit = undefined), renderHeads()) }, [`⚡ ${rt.trigHit.label}`]) : "",
       rt.unverified && rt.running ? h("span", { class: "chip missing", title: `Parley hasn't confirmed "${realId(s)}" for this pane (gateway unreachable or the id was refused). It runs as "${handle(s)}"; Tyotor retries every 90 s.` }, ["⚠ identity unverified"]) : "",
@@ -2766,6 +2791,7 @@ function sessMenu(e: MouseEvent, s: Session) {
     ...S.workspaces.filter((w) => w.id !== s.workspaceId).map((w) => [`Move to tab ${w.name}`, () => { moveTo(s, w.id); save(); renderAll(); }] as [string, () => void]),
     ...(s.sessionId && S.profiles.find((x) => x.id === s.profile)?.forkArgs?.length ? [["⑂ Fork conversation…", () => forkSession(s)] as [string, () => void]] : []),
     ...(s.worktree ? [["⎇ Worktree: diff / merge…", () => worktreeDialog(s)] as [string, () => void]] : []),
+    ...(s.profile !== "attach" ? [[s.record ? "⏹ Stop recording" : "⏺ Record session", () => toggleRecord(s)] as [string, () => void]] : []),
     ["Copy session id", () => copyText(s.sessionId || "")],
     ["-", () => {}],
     ["Close pane / remove (Ctrl+Shift+W)", () => closePane(s)],
