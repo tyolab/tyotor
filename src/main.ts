@@ -1021,6 +1021,7 @@ function paletteItems(): PItem[] {
     act(`Hibernate ${f.name}`, "free its memory", () => hibernate(f));
     act(`${f.watch?.on ? "Stop watching" : "Watch"} rooms: ${f.name}`, "", () => setWatch(f, !f.watch?.on));
     act(`Edit ${f.name}…`, "rename, rooms, job", () => editSession(f));
+    if (f.worktree) act(`⎇ Worktree of ${f.name}: diff / merge…`, `${f.worktree.branch} → ${f.worktree.base}`, () => worktreeDialog(f));
     act(`⑂ Fork ${f.name}…`, "a sibling agent that starts from this conversation", () => forkSession(f));
     act(`Move ${f.name} to group…`, "", () => moveToGroupDialog(f));
     act(`⏰ Schedules for ${f.name}…`, "cron prompts", () => schedulesDialog(f));
@@ -2097,6 +2098,55 @@ function projectMenu(e: MouseEvent, p: Project) {
   ]);
 }
 
+// ---------------------------------------------------------------- git worktree per agent: diff / merge panel
+
+interface WtStatus { exists: boolean; dirty: string; ahead: number; behind: number; log: string; stat: string; diff: string; truncated: boolean; repoBranch: string; repoDirty: boolean }
+
+function diffView(diff: string): HTMLElement {
+  const lines = diff.split("\n");
+  const cls = (l: string) => (l.startsWith("+++") || l.startsWith("---") || l.startsWith("diff ") ? "df" : l.startsWith("@@") ? "dh" : l.startsWith("+") ? "da" : l.startsWith("-") ? "dd" : "");
+  return h("pre", { class: "diff mono" }, [...lines.slice(0, 4000).map((l) => h("span", { class: cls(l) }, [l + "\n"])), lines.length > 4000 ? `… ${lines.length - 4000} more lines (Copy diff has all of it)` : ""]);
+}
+
+async function worktreeDialog(s: Session) {
+  const wt = s.worktree;
+  if (!wt) return;
+  const body = h("div", { class: "wt" }, ["reading…"]);
+  let st: WtStatus | undefined;
+  const load = async () => {
+    st = await invoke<WtStatus>("worktree_status", { repo: wt.repo, path: wt.path, branch: wt.branch, base: wt.base });
+    if (!st.exists) return body.replaceChildren(h("p", { class: "hint" }, [`The worktree folder ${wt.path} is gone. The branch ${wt.branch} may still exist in ${wt.repo}.`]));
+    const nd = st.dirty ? st.dirty.split("\n").length : 0;
+    const canMerge = st.ahead > 0 && !nd && st.repoBranch === wt.base && !st.repoDirty;
+    const why = !st.ahead ? "nothing committed on the branch yet" : nd ? "the agent has uncommitted changes: have it commit first" : st.repoBranch !== wt.base ? `${wt.repo} is on ${st.repoBranch}, not ${wt.base}` : st.repoDirty ? `${wt.repo} has uncommitted changes` : "";
+    body.replaceChildren(
+      h("p", { class: "hint" }, [h("b", {}, [wt.branch]), ` → ${wt.base} · ${st.ahead} commit${st.ahead === 1 ? "" : "s"} ahead, ${st.behind} behind · ${nd ? `${nd} uncommitted file${nd === 1 ? "" : "s"}` : "clean"}`, h("br"), wt.path.replace(HOME, "~")]),
+      h("div", { class: "fr" }, [
+        h("button", { onclick: load }, ["↻ Refresh"]),
+        h("button", { onclick: () => (copyText(st!.diff), toast("diff copied")) }, ["Copy diff"]),
+        h("button", { class: canMerge ? "primary" : "", disabled: !canMerge, title: canMerge ? `git merge --no-ff ${wt.branch} in ${wt.repo}` : why, onclick: async () => {
+          try { await invoke("worktree_merge", { repo: wt.repo, branch: wt.branch, base: wt.base }); toast(`merged ${wt.branch} into ${wt.base}`); } catch (e) { toast(String(e)); }
+          load();
+        } }, [`Merge into ${wt.base}`]),
+        h("button", { title: "removes the folder (git refuses if it holds uncommitted work); the branch is kept", onclick: async () => {
+          if (RT.get(s.id)?.running) return toast(`stop ${s.name} first: it is working in that folder`);
+          try { await invoke("worktree_remove", { repo: wt.repo, path: wt.path }); toast(`worktree removed; branch ${wt.branch} kept`); } catch (e) { toast(String(e)); }
+          load();
+        } }, ["Remove worktree"]),
+      ]),
+      !canMerge && why ? h("p", { class: "hint" }, [`Merge is off: ${why}.`]) : "",
+      st.log ? h("pre", { class: "mono wt-log" }, [st.log]) : "",
+      st.dirty ? h("pre", { class: "mono wt-log" }, [`uncommitted:\n${st.dirty}`]) : "",
+      st.stat ? h("pre", { class: "mono wt-log" }, [st.stat]) : "",
+      st.diff ? diffView(st.diff) : h("p", { class: "hint" }, ["no changes against the base yet"]),
+      st.truncated ? h("p", { class: "hint" }, ["diff cut at 300 kB"]) : "",
+    );
+  };
+  modal(`⎇ ${s.name} — worktree`, [body], () => true, "Close");
+  document.querySelector(".modal-wrap:last-child .modal")?.classList.add("wide");
+  load();
+}
+
 // ---------------------------------------------------------------- fork a conversation (a sibling agent that starts from the same history)
 
 async function forkSession(s: Session) {
@@ -2521,6 +2571,7 @@ function renderHeads() {
       handle(s) !== s.name ? h("span", { class: "ph" }, [`@${handle(s)}`]) : "",
       s.group ? h("span", { class: "pg" }, [s.group]) : "",
       rt.lastExit != null && s.profile === "shell" ? h("span", { class: rt.lastExit ? "exit bad" : "exit", title: "last command exit status" }, [rt.lastExit ? `✗ ${rt.lastExit}` : "✓"]) : "",
+      s.worktree ? h("span", { class: "chip wtc", title: `own git worktree: ${s.worktree.branch} → ${s.worktree.base}\nclick: diff / merge`, onclick: (e: MouseEvent) => (e.stopPropagation(), worktreeDialog(s)) }, [`⎇ ${s.worktree.branch.replace(/^tyotor\//, "")}`]) : "",
       rt.trigHit ? h("span", { class: "chip trig", title: `${rt.trigHit.line}\n${new Date(rt.trigHit.at).toLocaleTimeString()} · click to clear`, onclick: (e: MouseEvent) => (e.stopPropagation(), (rt.trigHit = undefined), renderHeads()) }, [`⚡ ${rt.trigHit.label}`]) : "",
       rt.unverified && rt.running ? h("span", { class: "chip missing", title: `Parley hasn't confirmed "${realId(s)}" for this pane (gateway unreachable or the id was refused). It runs as "${handle(s)}"; Tyotor retries every 90 s.` }, ["⚠ identity unverified"]) : "",
       ROOMS.identity[handle(s)] === false ? h("span", { class: "chip missing", title: `Parley downgraded "${handle(s)}" to the box id — handle must be "${ROOMS.box}" or "${ROOMS.box}-…"` }, ["⚠ identity"]) : "",
@@ -2657,6 +2708,7 @@ function sessMenu(e: MouseEvent, s: Session) {
     ...projectsIn(s.workspaceId).filter((p) => p.id !== s.projectId).map((p) => [`Move to project ${p.name}`, () => { s.projectId = p.id; save(); renderSidebar(); }] as [string, () => void]),
     ...S.workspaces.filter((w) => w.id !== s.workspaceId).map((w) => [`Move to tab ${w.name}`, () => { moveTo(s, w.id); save(); renderAll(); }] as [string, () => void]),
     ...(s.sessionId && S.profiles.find((x) => x.id === s.profile)?.forkArgs?.length ? [["⑂ Fork conversation…", () => forkSession(s)] as [string, () => void]] : []),
+    ...(s.worktree ? [["⎇ Worktree: diff / merge…", () => worktreeDialog(s)] as [string, () => void]] : []),
     ["Copy session id", () => copyText(s.sessionId || "")],
     ["-", () => {}],
     ["Close pane / remove (Ctrl+Shift+W)", () => closePane(s)],
@@ -2723,6 +2775,15 @@ function editSession(s?: Session, wsId?: string, place?: { at: string; dir: "row
     auto: h("input", { type: "checkbox", checked: cur.autostart }) as HTMLInputElement,
     follow: h("input", { type: "checkbox", checked: isNew || (!!cur.agent && cur.agent === handleFor(cur.name)), title: "keep the Parley handle in step with the name" }) as HTMLInputElement,
   };
+  // own git worktree (new agents only: an agent's conversation is tied to its folder)
+  const wtBox = h("input", { type: "checkbox", disabled: true, style: "flex:none;width:auto" }) as HTMLInputElement;
+  const wtHint = h("span", { class: "hint" }, [""]);
+  const wtProbe = () => invoke<{ repo?: string; branch?: string }>("git_info", { cwd: f.cwd.value.trim() }).then((g) => {
+    wtBox.disabled = !g.repo;
+    if (!g.repo) wtBox.checked = false;
+    wtHint.textContent = g.repo ? ` its own branch and folder off ${g.branch} (several agents in ${baseName(g.repo)} without stepping on each other)` : " not a git repository";
+  }).catch(() => {});
+  if (isNew) (wtProbe(), f.cwd.addEventListener("change", wtProbe));
   if (isNew) {
     let lastDefault = cur.args.join(" ");
     f.profile.addEventListener("change", () => {
@@ -2757,7 +2818,7 @@ function editSession(s?: Session, wsId?: string, place?: { at: string; dir: "row
     }
     const p = proj(f.project.value);
     if (isNew && p) {
-      if (p.cwd) f.cwd.value = p.cwd;
+      if (p.cwd) (f.cwd.value = p.cwd), wtProbe();
       if (p.rooms?.length && !f.rooms.value.trim()) f.rooms.value = p.rooms.join(", ");
     }
   });
@@ -2766,9 +2827,17 @@ function editSession(s?: Session, wsId?: string, place?: { at: string; dir: "row
     ...(cur.sessionId ? [row("Conversation", peekBox)] : []),
     row("Name", f.name), row("Parley handle", h("span", { class: "hrow" }, [f.agent, h("label", { class: "follow", title: "handle follows name: <box>-agent-<slug>" }, [f.follow, "follows name"])])), row("Agent", f.profile), row("Workspace", f.ws), row("Project", f.project), row("Group", f.group),
     row("Directory", f.cwd), row("Args", f.args), row("Session id", f.sid), row("Rooms", f.rooms), row("Job", f.job), row("Restore on launch", f.auto),
+    ...(isNew ? [row("Git worktree", h("span", { class: "hrow" }, [wtBox, wtHint]))] : []),
   ], async () => {
     const name = f.name.value.trim();
     if (!name) return toast("name required"), false;
+    if (isNew && wtBox.checked && f.profile.value !== "shell") {
+      try {
+        const a = await invoke<{ path: string; branch: string; base: string; repo: string }>("worktree_add", { cwd: f.cwd.value.trim(), name });
+        cur.worktree = a;
+        f.cwd.value = a.path;
+      } catch (e) { return toast(`worktree: ${e}`), false; }
+    }
     const renamed = !isNew && name !== cur.name;
     const oldHandle = wanted(cur);
     const newHandle = f.agent.value.trim() || name;

@@ -88,6 +88,8 @@ export interface Session {
   /** the agent's own conversation id (claude/codex/pi …) */
   sessionId?: string;
   launchedBefore?: boolean;
+  /** the agent works in its own git worktree (folder = cwd) on its own branch */
+  worktree?: { repo: string; path: string; branch: string; base: string };
   /** conversation this agent was forked from (used until it has a transcript of its own) */
   forkOf?: string;
   autostart: boolean;

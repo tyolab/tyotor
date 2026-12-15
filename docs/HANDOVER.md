@@ -230,7 +230,16 @@ stand-in profile, and the real `claude --resume X --fork-session --session-id Y 
 (history loaded, source file unchanged, no prompt sent). **Not verified:** that Claude stores the branch
 under the preassigned id after its first prompt, and `codex fork`.
 
-Remaining, suggested order: #10 git worktree per agent,
+**#10 git worktree per agent: BUILT 2026-12-15** (`src-tauri/src/worktree.rs`: `git_info`, `worktree_add`,
+`worktree_status`, `worktree_merge`, `worktree_remove`; main.ts `worktreeDialog`, checkbox in `editSession`;
+`Session.worktree {repo, path, branch, base}`). Root folder override for tests: `TYOTOR_WORKTREES`.
+Removing an agent from the deck leaves its worktree and branch alone. Tested: Rust test on a scratch repo
+(add, name clash → `-2`, dirty remove refused, main-checkout-dirty refused, conflict → merge aborted, merge,
+remove) and Xvfb (create with a stand-in, chip, panel, merge button). **Not verified:** a real Claude in a
+worktree (trust prompt for the new folder is expected), repos with submodules, and `node_modules`-style
+untracked dependencies (a fresh worktree has none).
+
+Remaining, suggested order:
 #4 drop-down quick terminal, #14 recording, #13 multi-machine deck. (#15 image paste is done.)
 
 ### P5: Housekeeping

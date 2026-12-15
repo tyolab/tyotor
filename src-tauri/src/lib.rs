@@ -8,6 +8,7 @@ mod scan;
 mod sched;
 mod search;
 mod usage;
+mod worktree;
 
 use pty::PtyManager;
 use serde::Serialize;
@@ -367,6 +368,11 @@ pub fn run() {
             extras::tmux_prompt_jump,
             extras::session_peek,
             search::search_conversations,
+            worktree::git_info,
+            worktree::worktree_add,
+            worktree::worktree_status,
+            worktree::worktree_merge,
+            worktree::worktree_remove,
             extras::tmux_search,
             extras::claude_bg_jobs,
             extras::clipboard_write,

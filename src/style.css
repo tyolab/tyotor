@@ -281,3 +281,10 @@ body.tabview #stabs { display: flex; align-items: stretch; }
 
 /* output triggers */
 .chip.trig { background: #f0b45a22; border: 1px solid var(--busy); color: var(--busy); cursor: pointer; }
+
+/* worktree panel */
+.modal.wide { width: min(1100px, 94vw); max-width: none; }
+.chip.wtc { border: 1px solid var(--line); color: var(--focus); cursor: pointer; }
+.wt-log { margin: 6px 0; padding: 6px 8px; background: var(--panel2); border-radius: 6px; font-size: 12px; white-space: pre-wrap; max-height: 140px; overflow: auto; }
+.diff { margin: 6px 0; padding: 8px; background: #0a0d12; border: 1px solid var(--line); border-radius: 6px; font-size: 12px; max-height: 46vh; overflow: auto; white-space: pre; user-select: text; }
+.diff .da { color: #7ee2a8; } .diff .dd { color: #f08a8a; } .diff .dh { color: var(--focus); } .diff .df { color: var(--dim); }
