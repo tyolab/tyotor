@@ -35,6 +35,8 @@ interface Runtime {
   /** a prompt on screen is waiting for a human (permission dialog, y/n…) */
   waiting?: boolean;
   idleSince: number;
+  /** when the current output-based busy spell began */
+  busySince?: number;
   /** last time the user typed into this pane — watch never types over a human */
   lastInput: number;
   /** watch bookkeeping */
@@ -98,8 +100,52 @@ function keepDefaultLast() {
 function saveNow() {
   clearTimeout(saveTimer);
   keepDefaultLast();
+  reachSoon();
   invoke("save_state", { state: S }).catch((e) => toast(`save failed: ${e}`));
   emit("state-sync", { from: LABEL, state: S });
+}
+
+// Reach Sessions reads @reach_label / @reach_path / @reach_activity from each tmux session.
+// Only changes are sent, batched into one tmux call.
+const reachSent = new Map<string, string>();
+const reachAct = new Map<string, number>();
+let reachTimer = 0;
+function reachSoon() {
+  clearTimeout(reachTimer);
+  reachTimer = window.setTimeout(reachFlush, 1500);
+}
+/** the agent did something real (started, or went busy/idle): not a repaint */
+function reachTouch(id: string) {
+  reachAct.set(id, Math.floor(Date.now() / 1000));
+  reachSoon();
+}
+/** A busy/idle change. `real` = from the agent's own status file. Without one, output is all
+ *  we have, and a repaint (attach, resize) is a short burst: only a busy spell of 6 s or
+ *  more counts as activity. */
+function reachStatus(id: string, rt: Runtime, was: string, real: boolean) {
+  if (rt.status === "busy") {
+    if (was !== "busy") rt.busySince = Date.now();
+    if (real) reachTouch(id);
+  } else if (was === "busy") {
+    if (real || (rt.busySince && Date.now() - rt.busySince >= 6000)) reachTouch(id);
+    rt.busySince = undefined;
+  }
+}
+function reachFlush() {
+  const items: { tmuxName: string; label?: string; path?: string[]; activity?: number }[] = [];
+  for (const s of S.sessions) {
+    // only sessions this window runs: their tmux session exists and isn't someone else's to label
+    if (!s.tmuxName || s.profile === "attach" || !RT.get(s.id)?.running) continue;
+    const path = [S.workspaces.find((w) => w.id === s.workspaceId)?.name ?? "", S.projects.find((p) => p.id === s.projectId)?.name ?? "", s.group ?? ""];
+    const key = `${s.tmuxName}\n${s.name}\n${path.join("\n")}`;
+    const activity = reachAct.get(s.id);
+    const changed = reachSent.get(s.id) !== key;
+    if (!changed && activity == null) continue;
+    items.push({ tmuxName: s.tmuxName, ...(changed ? { label: s.name, path } : {}), ...(activity != null ? { activity } : {}) });
+    reachSent.set(s.id, key);
+  }
+  reachAct.clear();
+  if (items.length) invoke("reach_sync", { items, tmuxSocket: S.settings.tmuxSocket }).catch(() => {});
 }
 
 /** Merge another window's state into ours, keeping object identity (closures hold refs). */
@@ -585,6 +631,8 @@ async function start(s: Session, opts: { fresh?: boolean; adoptOnly?: boolean } 
     if (res.sessionId) s.sessionId = res.sessionId;
     if (res.tmuxName) s.tmuxName = res.tmuxName;
     applyIdentity(s, rt, res.identity);
+    reachSent.delete(s.id); // (re)created or reattached: send label + path again
+    if (res.mode !== "reattach" && res.mode !== "attach") reachTouch(s.id);
     s.launchedBefore = true;
     save();
     renderAll();
@@ -716,7 +764,11 @@ listen<LiveAgent[]>("agent-info", (ev) => {
     const st = rt.live?.status;
     rt.status = rt.waiting ? "waiting" : st === "busy" || st === "idle" ? st : Date.now() - rt.lastOut < 2500 ? "busy" : "idle";
     if (was === "busy" && rt.status === "idle" && id !== focusedId) rt.attention = true;
-    if (was !== rt.status) (dirty = true), (rt.idleSince = Date.now());
+    if (was !== rt.status) {
+      dirty = true;
+      rt.idleSince = Date.now();
+      reachStatus(id, rt, was, !!st);
+    }
   }
   renderMem();
   if (dirty) renderSidebar(), renderHeads();
@@ -736,9 +788,11 @@ setInterval(() => {
     const st = Date.now() - rt.lastOut < 2500 ? "busy" : "idle";
     if (st !== rt.status) {
       if (rt.status === "busy" && st === "idle" && id !== focusedId) rt.attention = true;
+      const was = rt.status;
       rt.status = st;
       rt.idleSince = Date.now();
       dirty = true;
+      reachStatus(id, rt, was, false);
     }
   }
   if (dirty) renderSidebar(), renderHeads();

@@ -346,6 +346,7 @@ pub fn run() {
             extras::win_desktop_set,
             extras::desktop_count,
             pty::tmux_rename,
+            pty::reach_sync,
             pty::tmux_list,
             parley::parley_rooms,
             parley::parley_agent_meta,

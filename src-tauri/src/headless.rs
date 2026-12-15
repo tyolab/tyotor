@@ -188,6 +188,17 @@ pub fn start_one(st: &mut Value, i: usize) -> Result<(String, Option<std::thread
     if plan.mode != "reattach" && plan.mode != "attach" {
         pty::tmux_create(&plan, &set, &req.id, req.cols, req.rows)?;
     }
+    // label + path for Reach Sessions (activity needs the GUI's busy/idle watcher)
+    if let Some(t) = &plan.tmux_name {
+        let ws = st["workspaces"].as_array().into_iter().flatten().find(|w| w["id"] == s["workspaceId"]).map(|w| str_(w, "name")).unwrap_or_default();
+        let opt = pty::ReachOpt {
+            tmux_name: t.clone(),
+            label: Some(str_(&s, "name")),
+            path: Some(vec![ws, project_name(st, &str_(&s, "projectId")), str_(&s, "group")]),
+            activity: (plan.mode != "reattach" && plan.mode != "attach").then(now_secs),
+        };
+        pty::reach_set(&set.tmux_socket, &[opt]);
+    }
     let ss = &mut st["sessions"][i];
     if let Some(id) = &identity {
         apply_identity(ss, id);
@@ -208,6 +219,10 @@ pub fn start_one(st: &mut Value, i: usize) -> Result<(String, Option<std::thread
         })
     });
     Ok((plan.mode, th))
+}
+
+fn now_secs() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
 /// Record a check-in on the session (same fields the GUI writes).
@@ -271,8 +286,21 @@ pub fn restore() {
     }
 }
 
+/// Reach Sessions: pin + label a console session (idempotent; also fixes up one that an
+/// older build created).
+fn reach_pin(socket: &Option<String>, name: &str, pin: &str, label: &str) {
+    let t = format!("={name}:");
+    let mut c = Command::new("tmux");
+    c.env_remove("TMUX").args(pty::tmux_base(socket));
+    let _ = c.args(["set-option", "-t", &t, "@reach_pin", pin, ";", "set-option", "-t", &t, "@reach_label", label]).stderr(Stdio::null()).status();
+}
+
 pub fn ensure_supervisor(set: &pty::Settings) {
-    if !pty::own_socket(set) || pty::tmux_has(&set.tmux_socket, SUPERVISOR) {
+    if !pty::own_socket(set) {
+        return;
+    }
+    if pty::tmux_has(&set.tmux_socket, SUPERVISOR) {
+        reach_pin(&set.tmux_socket, SUPERVISOR, "2", "Tyotor supervisor");
         return;
     }
     let exe = std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_else(|_| "tyotor".into());
@@ -287,6 +315,7 @@ pub fn ensure_supervisor(set: &pty::Settings) {
         .args([";", "set-option", "-t", SUPERVISOR, "status-right", "F12/Alt+0: back here · F12 here: detach "])
         .stderr(Stdio::null())
         .status();
+    reach_pin(&set.tmux_socket, SUPERVISOR, "2", "Tyotor supervisor");
 }
 
 pub const REACH_ENTRY: &str = "tyotor";
@@ -296,7 +325,11 @@ pub const REACH_ENTRY: &str = "tyotor";
 /// the supervisor console. The outer session is made transparent: no prefix (Claude's
 /// Ctrl+B and friends reach the agent), no status line, no mouse capture.
 pub fn ensure_reach_entry(st: &Value, set: &pty::Settings) {
-    if st["settings"]["reachEntry"] == json!(false) || !pty::own_socket(set) || pty::tmux_has(&None, REACH_ENTRY) {
+    if st["settings"]["reachEntry"] == json!(false) || !pty::own_socket(set) {
+        return;
+    }
+    if pty::tmux_has(&None, REACH_ENTRY) {
+        reach_pin(&None, REACH_ENTRY, "1", "Tyotor console");
         return;
     }
     let exe = std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_else(|_| "tyotor".into());
@@ -312,6 +345,7 @@ pub fn ensure_reach_entry(st: &Value, set: &pty::Settings) {
         .args([";", "set-option", "-t", REACH_ENTRY, "mouse", "off"])
         .stderr(Stdio::null())
         .status();
+    reach_pin(&None, REACH_ENTRY, "1", "Tyotor console");
 }
 
 fn in_our_tmux(set: &pty::Settings) -> bool {

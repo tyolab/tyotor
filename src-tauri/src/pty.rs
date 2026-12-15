@@ -566,6 +566,71 @@ pub fn pty_kill(
     Ok(())
 }
 
+// ---------------------------------------------------------------- Reach Sessions labels
+//
+// Reach reads three generic tmux user options (it knows nothing about Tyotor):
+//   @reach_label     what to show
+//   @reach_path      "Workspace/Project/Group" (<= 4 segments, no '/', <= 64 chars each)
+//   @reach_activity  unix seconds of the last real activity (busy/idle change, not repaints)
+// and @reach_pin on the console sessions.
+
+/// Segments -> a valid @reach_path (empty segments dropped).
+pub fn reach_path<S: AsRef<str>>(segs: &[S]) -> String {
+    segs.iter()
+        .map(|s| s.as_ref().replace('/', "-").trim().chars().take(64).collect::<String>().trim().to_string())
+        .filter(|s| !s.is_empty())
+        .take(4)
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+#[derive(Debug, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ReachOpt {
+    pub tmux_name: String,
+    pub label: Option<String>,
+    pub path: Option<Vec<String>>,
+    pub activity: Option<u64>,
+}
+
+/// Set the options on every listed session that exists, in ONE tmux process.
+pub fn reach_set(socket: &Option<String>, items: &[ReachOpt]) {
+    let live: std::collections::HashSet<String> = tmux_cmd(socket)
+        .args(["list-sessions", "-F", "#{session_name}"])
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).lines().map(String::from).collect())
+        .unwrap_or_default();
+    let mut c = tmux_cmd(socket);
+    let mut n = 0;
+    for it in items.iter().filter(|it| live.contains(&it.tmux_name)) {
+        let t = format!("={}:", it.tmux_name);
+        let mut set = |k: &str, v: String| {
+            if n > 0 {
+                c.arg(";");
+            }
+            c.args(["set-option", "-t", &t, k, &v]);
+            n += 1;
+        };
+        if let Some(l) = &it.label {
+            set("@reach_label", l.clone());
+        }
+        if let Some(p) = &it.path {
+            set("@reach_path", reach_path(p));
+        }
+        if let Some(a) = it.activity {
+            set("@reach_activity", a.to_string());
+        }
+    }
+    if n > 0 {
+        let _ = c.status();
+    }
+}
+
+#[tauri::command]
+pub async fn reach_sync(items: Vec<ReachOpt>, tmux_socket: Option<String>) {
+    let _ = tauri::async_runtime::spawn_blocking(move || reach_set(&tmux_socket, &items)).await;
+}
+
 #[tauri::command]
 pub fn tmux_rename(old: String, new: String, tmux_socket: Option<String>) -> Result<String, String> {
     let new = tmux_safe(&new);
@@ -613,6 +678,13 @@ mod tests {
     use super::*;
     fn v(s: &[&str]) -> Vec<String> {
         s.iter().map(|x| x.to_string()).collect()
+    }
+    #[test]
+    fn reach_path_is_sanitized() {
+        assert_eq!(reach_path(&["Trading", "FX / Gold", "", " desk "]), "Trading/FX - Gold/desk");
+        assert_eq!(reach_path(&["a", "b", "c", "d", "e"]), "a/b/c/d");
+        assert_eq!(reach_path(&["x".repeat(80)]).len(), 64);
+        assert_eq!(reach_path::<&str>(&[]), "");
     }
     fn req(sid: Option<&str>, before: bool) -> SpawnReq {
         SpawnReq {

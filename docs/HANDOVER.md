@@ -146,19 +146,24 @@ exists, and the agent would run with that old badge's rooms and cursors. Parley 
 above the highest existing badge (or seed the returned handle from the newest sibling). When that is
 fixed: turn the setting on, restart one agent, check its rooms, **then** tell Eric renames are safe.
 
-### P2: Reach Sessions integration (Reach test build 2.6.36-sessions1 runs on work3)
-Reach reads **generic** tmux options (no Tyotor names in Reach). On every `-L tyotor` session set:
+### P2: Reach Sessions integration: tmux options BUILT 2026-12-15 (Reach test build 2.6.36-sessions1 runs on work3)
+Reach reads **generic** tmux options (no Tyotor names in Reach). Tyotor now sets, on every agent session:
 - `@reach_label` = agent name
-- `@reach_path` = `Workspace/Project/Group` (segments without `/`, at most 4 levels, 64 chars each)
-- `@reach_activity` = unix seconds of the last *real* activity (from the busy/idle watcher, not repaints)
-On the default-server `tyotor` console session: `@reach_pin 1`, `@reach_label "Tyotor console"`
-(optionally `@reach_pin 2` on `tyotor.supervisor`). Keep them updated on rename, move or activity
-(throttle to about one `tmux set-option` per agent per change). `@tyotor_name/@tyotor_agent/@tyotor_id`
-already exist.
-**Answer Reach's three questions in room `tyotor`:**
-1. Yes, sessions move between groups, projects and workspaces (drag & drop), so don't cache the path.
-2. Names may repeat across workspaces; the tmux session name is the unique key.
-3. Activity-only ordering is fine.
+- `@reach_path` = `Workspace/Project/Group` (`pty::reach_path`: `/` in a segment becomes `-`, empty
+  segments dropped, at most 4 levels, 64 chars each)
+- `@reach_activity` = unix seconds of the last *real* activity: a busy/idle change reported by the agent's
+  own status file (Claude), or, for agents without one, the end of an output spell of 6 s or more (shorter
+  bursts are repaints from attach/resize). Also set when a new process starts.
+The console sessions are pinned: default-server `tyotor` gets `@reach_pin 1` + label "Tyotor console",
+`tyotor.supervisor` gets `@reach_pin 2` + "Tyotor supervisor" (also applied to sessions an older build made).
+How: the GUI sends only changes, batched into one tmux call (`reachFlush` → `pty::reach_sync`; runs after
+every save, start and status change, for sessions the window runs). Headless `start_one` sets label and
+path. `@tyotor_name/@tyotor_agent/@tyotor_id` are unchanged.
+Tested headless and in the Xvfb GUI with bash stand-ins (label, path, move to another group, activity,
+repaints ignored). **Not verified:** the Claude status-file path with a real Claude, and Reach actually
+reading the options.
+The three answers were posted to room `tyotor` (moves happen, so don't cache the path; the tmux session
+name is the unique key; activity-only ordering is fine).
 Later: the JSON API for a native Reach view (sketch already posted in the room; mission control has
 the data).
 
