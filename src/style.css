@@ -210,6 +210,21 @@ body.tabview #stabs { display: flex; align-items: stretch; }
 .pal-ic { width: 14px; color: var(--dim); text-align: center; }
 .pal-ic.agent { color: var(--accent); }
 .pal-label { white-space: nowrap; }
+/* search across conversations */
+.convsearch { width: min(900px, 94vw); }
+.cs-opts { display: flex; gap: 12px; align-items: center; padding: 6px 12px; border-bottom: 1px solid var(--line); font-size: 12px; color: var(--dim); }
+.cs-opts select { width: auto; padding: 2px 6px; font-size: 12px; }
+.cs-opts input[type=checkbox] { width: auto; }
+.cs-info { margin-left: auto; }
+.cs-item { flex-direction: column; align-items: stretch; gap: 2px; }
+.cs-head { display: flex; gap: 10px; align-items: baseline; }
+.cs-age { width: 32px; color: var(--dim); font-size: 11.5px; text-align: right; }
+.cs-tag { font-size: 11px; color: var(--dim); border: 1px solid var(--line); border-radius: 8px; padding: 0 6px; white-space: nowrap; }
+.cs-tag.on { color: var(--accent); border-color: var(--accent); }
+.cs-snip { padding-left: 42px; font-size: 12px; color: var(--dim); overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.cs-snip b { display: inline-block; width: 42px; font-weight: 500; color: var(--dim); opacity: .8; }
+.cs-snip b.you { color: var(--accent); }
+.cs-snip mark { background: #f5b85c55; color: var(--fg, #e8e8e8); border-radius: 2px; }
 .pal-hint { color: var(--dim); font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; text-align: right; }
 
 /* needs-you */

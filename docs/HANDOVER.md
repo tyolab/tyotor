@@ -189,7 +189,25 @@ Known, older behaviour seen in testing: a schedule that falls due in the seconds
 before restore has reattached the agent, is logged "skipped (not running)" by the GUI.
 
 ### P4: Roadmap Batch 3 (see `ROADMAP.md` for the table)
-Suggested order: #2 search across all conversations (Eric needed it for aiit/ft-it), #11 team
+**#2 search across all conversations: BUILT 2026-12-15** (`src-tauri/src/search.rs`, `openConvSearch` in main.ts).
+- `tyotor search <text> [--since 30d] [--dir D] [--tools] [--regex] [--limit N] [--json]`; GUI `Ctrl+Shift+S`
+  (also in the palette). Enter on a result: on the deck → focus it; not on the deck → added under the
+  project with the same folder (created if missing), `autostart: false`, and resumed.
+- Text cache `~/.cache/tyotor/search` (0700): one `<kind>-<stem>.jsonl` of `{r,t,ts}` records per
+  transcript + `index.json` (path → offset, text length, cwd, title, sid, mtime). Before each search every
+  transcript whose size differs from its offset is read from that offset (complete lines only). One updater
+  at a time (`lock` file with pid; in-process mutex); others search the cache as it is. Deleted transcripts
+  are pruned. Measured on work3: 4.7 GB / 2690 transcripts → 61 MB cache, first build 10 s, then 30–90 ms.
+- `--tools` / "include tool output" bypasses the cache and streams the transcripts (7–14 s here, disk-bound).
+- A newer search cancels the one in flight (`GEN` counter).
+- Tested: unit tests (16 total), a fake-HOME CLI run (incremental append, half-written last line, truncated
+  file, deleted file, `--dir`, codex + claude), real transcripts cross-checked with grep, and the overlay in
+  Xvfb (jump, add + resume with a bash stand-in). **Not verified:** resuming a real Claude/Codex conversation
+  from a result.
+- Build note: **always `npx tauri build --no-bundle`**. A plain `cargo build --release` produces a binary
+  that loads the dev URL ("Could not connect to localhost"), and `~/.local/bin/tyotor` points at it.
+
+Remaining, suggested order: #11 team
 templates, #8 output triggers, #12 fork conversation (`--fork-session`), #10 git worktree per agent,
 #4 drop-down quick terminal, #14 recording, #13 multi-machine deck. (#15 image paste is done.)
 

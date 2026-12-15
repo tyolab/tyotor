@@ -1001,6 +1001,7 @@ function paletteItems(): PItem[] {
   act("Toggle tab view / split view", "Ctrl+Shift+L", () => setViewMode(viewMode() === "tabs" ? "split" : "tabs"));
   act("Toggle sidebar", "Ctrl+Shift+B", toggleSidebar);
   act("Search scrollback", "Ctrl+Shift+F", () => f && openSearch(f));
+  act("Search all conversations…", "Ctrl+Shift+S — full text, every agent on this machine", openConvSearch);
   act("Import running agents…", "", importDialog);
   act("Settings…", "", settingsDialog);
   act("New workspace…", "Ctrl+Shift+T", addWorkspace);
@@ -1047,13 +1048,129 @@ function openPalette() {
     e.stopPropagation();
     if (e.key === "ArrowDown") (sel = Math.min(sel + 1, shown.length - 1)), draw(), e.preventDefault();
     else if (e.key === "ArrowUp") (sel = Math.max(sel - 1, 0)), draw(), e.preventDefault();
-    else if (e.key === "Enter") pick(sel);
+    else if (e.key === "Enter") (e.preventDefault(), pick(sel));
     else if (e.key === "Escape") close(), RT.get(focusedId || "")?.term?.focus();
   });
   const wrap = h("div", { class: "palette-wrap", onmousedown: (e: MouseEvent) => e.target === wrap && close() }, [h("div", { class: "palette" }, [input, list])]);
   document.body.appendChild(wrap);
   draw();
   input.focus();
+}
+
+// ---------------------------------------------------------------- search across all conversations (Ctrl+Shift+S)
+
+interface ConvHit { kind: string; sid: string; cwd: string; title: string; mtime: number; matches: number; snippets: { role: string; text: string; ts: string }[]; path: string }
+interface ConvFound { hits: ConvHit[]; files: number; total: number; cancelled: boolean; ms: number; indexed: number }
+const convSearch = { q: "", days: 0, tools: false };
+
+const agoShort = (secs: number) => {
+  const d = Math.max(0, Date.now() / 1000 - secs);
+  return d < 3600 ? `${Math.floor(d / 60)}m` : d < 172800 ? `${Math.floor(d / 3600)}h` : `${Math.floor(d / 86400)}d`;
+};
+
+/** snippet with the query marked (literal, case-insensitive) */
+function marked(text: string, q: string): (Node | string)[] {
+  const out: (Node | string)[] = [];
+  const lt = text.toLowerCase(), lq = q.toLowerCase();
+  let i = 0;
+  for (let j = lq ? lt.indexOf(lq) : -1; j >= 0; j = lt.indexOf(lq, i)) {
+    out.push(text.slice(i, j), h("mark", {}, [text.slice(j, j + q.length)]));
+    i = j + q.length;
+  }
+  out.push(text.slice(i));
+  return out;
+}
+
+/** jump to the conversation if it is on the deck; otherwise put it on the deck and resume it */
+function openConv(hit: ConvHit) {
+  const on = S.sessions.find((x) => x.sessionId === hit.sid);
+  if (on) {
+    setFocus(on.id);
+    if (on.hibernated || (mine(on) && !RT.get(on.id)?.running)) toast(`${on.name} is not running: ▶ Resume to continue`);
+    return;
+  }
+  const profile = S.profiles.some((p) => p.id === hit.kind) ? hit.kind : "claude";
+  const pj = S.projects.find((p) => p.cwd && p.cwd === hit.cwd) ?? projectByCwd(S.activeWorkspace || S.workspaces[0].id, hit.cwd);
+  const base = (hit.title || hit.cwd.split("/").filter(Boolean).pop() || "conversation").slice(0, 36);
+  let name = base;
+  if (S.sessions.some((x) => x.name === name)) name = `${base} ${hit.sid.slice(0, 4)}`;
+  const s: Session = {
+    id: uid("s"), name, profile, workspaceId: pj.workspaceId, projectId: pj.id, group: "", cwd: hit.cwd || pj.cwd || HOME,
+    args: [...(S.settings.defaultArgs?.[profile] ?? [])], sessionId: hit.sid, launchedBefore: true,
+    // found by search: resumed now, but not started again on every restore (memory)
+    autostart: false, rooms: [], order: Date.now(),
+  };
+  S.sessions.push(s);
+  saveNow();
+  renderAll();
+  toast(`added ${name} to ${pj.name} (not auto-started on restore; edit it to change)`);
+  setFocus(s.id);
+  start(s);
+}
+
+function openConvSearch() {
+  document.querySelector(".palette-wrap")?.remove();
+  const input = h("input", { value: convSearch.q, placeholder: "search every conversation on this machine…" }) as HTMLInputElement;
+  const days = h("select", { title: "how far back" }, [[0, "all time"], [7, "7 days"], [30, "30 days"], [90, "90 days"]].map(([v, l]) => h("option", { value: String(v), selected: convSearch.days === v }, [String(l)]))) as HTMLSelectElement;
+  const tools = h("input", { type: "checkbox", checked: convSearch.tools }) as HTMLInputElement;
+  const info = h("span", { class: "cs-info" }, ["what you and the agents said"]);
+  const list = h("div", { class: "pal-list" });
+  let shown: ConvHit[] = [], sel = 0, seq = 0, timer = 0;
+  const draw = () => {
+    const q = input.value.trim();
+    list.replaceChildren(...shown.map((hit, i) => {
+      const on = S.sessions.find((x) => x.sessionId === hit.sid);
+      const st = on ? (on.hibernated ? "asleep" : RT.get(on.id)?.status ?? (mine(on) ? "stopped" : "other window")) : "";
+      return h("div", { class: `pal-item cs-item ${i === sel ? "sel" : ""}`, onmousedown: (e: MouseEvent) => (e.preventDefault(), pick(i)) }, [
+        h("div", { class: "cs-head" }, [
+          h("span", { class: "cs-age" }, [agoShort(hit.mtime)]),
+          h("span", { class: "pal-label" }, [on ? on.name : hit.title || hit.cwd.split("/").pop() || hit.sid.slice(0, 8)]),
+          h("span", { class: `cs-tag ${on ? "on" : ""}` }, [on ? st : "not on the deck: Enter adds + resumes"]),
+          h("span", { class: "pal-hint" }, [`${hit.matches > 1 ? `×${hit.matches} · ` : ""}${hit.kind} · ${hit.cwd.replace(HOME, "~")}`]),
+        ]),
+        ...hit.snippets.map((sn) => h("div", { class: "cs-snip" }, [h("b", { class: sn.role }, [sn.role]), ...marked(sn.text, q)])),
+      ]);
+    }));
+    list.querySelector(".sel")?.scrollIntoView({ block: "nearest" });
+  };
+  const run = async () => {
+    const my = ++seq;
+    const q = input.value.trim();
+    Object.assign(convSearch, { q, days: Number(days.value), tools: tools.checked });
+    if (q.length < 2) return (shown = []), draw(), void (info.textContent = "type at least 2 characters");
+    info.textContent = tools.checked ? "reading every transcript (slow)…" : "searching…";
+    try {
+      const f = await invoke<ConvFound>("search_conversations", { opts: { query: q, sinceDays: convSearch.days, tools: convSearch.tools, limit: 60 } });
+      if (my !== seq || f.cancelled) return;
+      shown = f.hits;
+      sel = 0;
+      info.textContent = `${f.total} conversation${f.total === 1 ? "" : "s"}${f.total > f.hits.length ? ` (newest ${f.hits.length})` : ""} of ${f.files} · ${f.ms} ms`;
+      draw();
+    } catch (e) {
+      if (my === seq) info.textContent = String(e);
+    }
+  };
+  const soon = () => (clearTimeout(timer), (timer = window.setTimeout(run, tools.checked ? 600 : 180)));
+  const close = () => (clearTimeout(timer), seq++, wrap.remove());
+  const pick = (i: number) => { const hit = shown[i]; if (!hit) return; close(); openConv(hit); };
+  input.addEventListener("input", soon);
+  days.addEventListener("change", run);
+  tools.addEventListener("change", run);
+  const wrap = h("div", { class: "palette-wrap", onmousedown: (e: MouseEvent) => e.target === wrap && close() }, [
+    h("div", { class: "palette convsearch" }, [input, h("div", { class: "cs-opts" }, [days, h("label", { title: "also search tool calls and tool output; reads every transcript, takes several seconds" }, [tools, " include tool output"]), info]), list]),
+  ]);
+  wrap.addEventListener("keydown", (e) => {
+    e.stopPropagation();
+    if (e.key === "ArrowDown") (sel = Math.min(sel + 1, shown.length - 1)), draw(), e.preventDefault();
+    else if (e.key === "ArrowUp") (sel = Math.max(sel - 1, 0)), draw(), e.preventDefault();
+    // preventDefault: otherwise the keypress lands in the terminal that gets focus next
+    else if (e.key === "Enter") (e.preventDefault(), clearTimeout(timer), shown.length && e.target === input ? pick(sel) : run());
+    else if (e.key === "Escape") close(), RT.get(focusedId || "")?.term?.focus();
+  });
+  document.body.appendChild(wrap);
+  input.focus();
+  input.select();
+  if (convSearch.q) run();
 }
 
 /** system clipboard via the native side (WebKit blocks writes not tied to a user gesture) */
@@ -2718,6 +2835,7 @@ function globalKeyImpl(e: KeyboardEvent): boolean {
     case "KeyA": return editSession(undefined, S.activeWorkspace, focusedId ? { at: focusedId, dir: "row" } : undefined), true;
     case "KeyB": return toggleSidebar(), true;
     case "KeyF": { const f2 = sess(focusedId); if (f2) openSearch(f2); return true; }
+    case "KeyS": return openConvSearch(), true;
     case "KeyL": return setViewMode(viewMode() === "tabs" ? "split" : "tabs"), true;
     case "KeyR": return restoreAll(S.activeWorkspace), true;
   }

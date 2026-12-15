@@ -18,7 +18,7 @@ Gemini, opencode, Kimi, pi, aider or anything else.
 - **Notifications**: agent hooks (`tyotor notify`), OSC 9/777/99 and bell → attention + desktop notification ([setup](docs/NOTIFICATIONS.md)).
 - **Shell integration**: prompt marks (Alt+Shift+↑/↓), last exit status.
 - **Import a Terminator layout**: tabs and splits exactly as saved; running agents matched by uuid.
-- **Command palette** (`Ctrl+Shift+P`), **scrollback search** (`Ctrl+Shift+F`).
+- **Command palette** (`Ctrl+Shift+P`), **scrollback search** (`Ctrl+Shift+F`), **search across every conversation** (`Ctrl+Shift+S`, `tyotor search <text>`).
 - **Needs-you detection**: agents waiting on a permission prompt / y-n question turn amber ⏳ and notify.
 - **Meters**: context % (warns before auto-compact) and ≈$ today per agent; `tyotor usage`.
 - **⏰ Scheduled prompts**: cron + time zone per agent (e.g. weekdays 09:45 Sydney), idle-only, copy to group/project.

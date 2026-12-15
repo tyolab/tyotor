@@ -36,7 +36,7 @@ sidebars see agents in other windows).
 
 | # | Feature | From | Notes |
 |---|---|---|---|
-| 2 | ☐ Search across all conversations | Warp / Raycast | full-text over transcripts (ripgrep-style), results → resume / jump. |
+| 2 | ☑ Search across all conversations `Ctrl+Shift+S` | Warp / Raycast | `tyotor search <text>` and an overlay: full text over every Claude/Codex conversation on the machine. Enter jumps to the agent, or adds the conversation to the deck and resumes it. What people and agents said is kept in a small incremental text cache (`~/.cache/tyotor/search`, ~1% of the transcripts) so a search takes tens of ms; "include tool output" reads the transcripts themselves (seconds). |
 | 4 | ☐ Drop-down quick terminal (global hotkey) | Guake / Ghostty | X11 global hotkey via the desktop's keyboard settings calling `tyotor --quick`. |
 | 8 | ☐ Output triggers (regex → notify / highlight / Parley) | iTerm2 | per project rules. |
 | 10 | ☐ Git worktree per coding agent + diff/merge panel | Claude Squad / Crystal | for repos with several agents (store-backend). |
