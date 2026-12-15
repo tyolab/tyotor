@@ -259,7 +259,16 @@ and in `headless::start_one`. Tested with stand-ins: file content + replay, UTF-
 restore (new file). **Not verified:** a real Claude TUI recording replayed (size per hour unknown), the
 100 MB roll, pruning by age.
 
-Remaining: #13 multi-machine deck (needs a design decision, see below). (#15 image paste is done.)
+Remaining: **#13 multi-machine deck: NOT started**, it needs Eric's decision first. (#15 image paste is done.)
+Options, smallest first:
+1. *ssh attach*: a pane runs `ssh -t <host> tmux [-L tyotor] attach -t <name>`; a dialog lists a host's tmux
+   sessions (`ssh host tmux ls`) and adds them. View and type only: no status file, meters, hibernate or
+   schedules for remote agents. Needs key-based ssh to each box (not set up for `localhost`, so it could not
+   be tested here without touching another machine).
+2. *Tyotor on every box*: each box runs its own deck headless (`tyotor restore` + `daemon`); this deck shows
+   theirs through `ssh host tyotor list --json` + option 1 for the panes. Needs Tyotor installed per box.
+3. *Parley / tyoman as the transport*: remote status and commands as messages; biggest, and depends on the
+   Parley identity work (P1) being switched on.
 
 ### P5: Housekeeping
 - `@xterm/addon-clipboard` is not needed: OSC 52 is handled manually.

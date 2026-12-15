@@ -22,6 +22,10 @@ Gemini, opencode, Kimi, pi, aider or anything else.
 - **Needs-you detection**: agents waiting on a permission prompt / y-n question turn amber ⏳ and notify.
 - **Meters**: context % (warns before auto-compact) and ≈$ today per agent; `tyotor usage`.
 - **⏰ Scheduled prompts**: cron + time zone per agent (e.g. weekdays 09:45 Sydney), idle-only, copy to group/project.
+- **Team templates** (a project's agents, jobs, rooms and schedules, reusable for the next team), **fork a
+  conversation** into a sibling agent, **git worktree per agent** with a diff/merge panel.
+- **Output triggers** (regex → highlight / notify / Parley room), **session recording** (`tyotor play`),
+  **drop-down quick terminal** (`tyotor --quick` on a global hotkey).
 - **Mission control** (`Ctrl+Shift+M`): every agent at a glance, plus Claude's own background jobs.
 - **Paste screenshots**: `Ctrl+V` with an image on the clipboard saves it and hands the path to the agent (Claude shows `[Image #1]`).
 - **Import** agents already running in Terminator (or anywhere) with their ids and handles.
