@@ -6,7 +6,7 @@ import { WebLinksAddon } from "@xterm/addon-web-links";
 import { SearchAddon } from "@xterm/addon-search";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { emit, listen } from "@tauri-apps/api/event";
-import { getCurrentWindow, LogicalPosition, LogicalSize } from "@tauri-apps/api/window";
+import { cursorPosition, getCurrentWindow, LogicalPosition, LogicalSize, monitorFromPoint, primaryMonitor } from "@tauri-apps/api/window";
 import { WebviewWindow } from "@tauri-apps/api/webviewWindow";
 import type { TeamTemplate, TemplateAgent, AppState, Broadcast, Imported, LiveAgent, Peek, Project, ViewMode, WinView, RoomsSnapshot, Session, Target, TLayout, TmuxSession, ToolButton, Workspace } from "./types";
 import * as L from "./layout";
@@ -211,6 +211,7 @@ function openWindow(w: WinView) {
   const ww = new WebviewWindow(w.label, {
     url: `index.html?view=${w.kind}:${w.target}`, title,
     width: w.w ?? 1400, height: w.h ?? 900, ...(w.x != null && w.y != null ? { x: w.x, y: w.y } : {}),
+    ...(w.quick ? { decorations: false, alwaysOnTop: true, skipTaskbar: true } : {}),
   });
   ww.once("tauri://error", (e) => toast(`window: ${JSON.stringify(e.payload)}`));
   placeOnDesktop(title, w.desktop);
@@ -235,8 +236,57 @@ async function popOut(kind: "workspace" | "project", target: string, desktop?: n
   openWindow(entry);
 }
 
+// ---- drop-down quick terminal (`tyotor --quick`, bound to a global hotkey in the desktop's settings)
+
+/** top of the monitor the pointer is on: full width, 45% of its height (logical pixels) */
+async function quickGeom() {
+  let m = null;
+  try { const c = await cursorPosition(); m = await monitorFromPoint(c.x, c.y); } catch { /* fall through */ }
+  m = m || (await primaryMonitor().catch(() => null));
+  if (!m) return { x: 0, y: 0, w: 1400, h: 420 };
+  const f = m.scaleFactor || 1;
+  return { x: Math.round(m.position.x / f), y: Math.round(m.position.y / f), w: Math.round(m.size.width / f), h: Math.round((m.size.height / f) * 0.45) };
+}
+
+/** Show the quick terminal (created on first use: its own workspace with one shell), or hide it if it has the focus. */
+async function toggleQuick(desktop?: number) {
+  if (VIEW.kind !== "main") return;
+  let w = S.workspaces.find((x) => x.quick);
+  if (!w) {
+    w = { id: uid("ws"), name: "Quick", cols: 0, quick: true };
+    S.workspaces.push(w);
+    defProject(w.id);
+  }
+  if (!inWs(w.id).length) {
+    const sh: Session = { id: uid("s"), name: "quick", profile: "shell", workspaceId: w.id, projectId: defProject(w.id).id, group: "", cwd: HOME, args: [], autostart: true, rooms: [], order: Date.now() };
+    S.sessions.push(sh);
+    w.layout = L.split(w.layout, undefined, sh.id, "row");
+  }
+  S.windows = S.windows || [];
+  let entry = S.windows.find((x) => x.kind === "workspace" && x.target === w!.id);
+  const win = entry ? await WebviewWindow.getByLabel(entry.label) : null;
+  const g = await quickGeom();
+  if (win && entry) {
+    if ((await win.isVisible()) && (await win.isFocused())) return void win.hide();
+    await win.setPosition(new LogicalPosition(g.x, g.y));
+    await win.setSize(new LogicalSize(g.w, entry.h ?? g.h)); // keeps the height you dragged it to
+    await win.show();
+    if (desktop != null) await invoke("win_desktop_set", { title: winTitle(entry), desktop }).catch(() => {});
+    return void win.setFocus();
+  }
+  if (!entry) {
+    entry = { label: `w-workspace-${w.id}`.replace(/[^a-zA-Z0-9_-]/g, "_"), kind: "workspace", target: w.id, quick: true, mode: "split" };
+    S.windows.push(entry);
+  }
+  Object.assign(entry, { quick: true, x: g.x, y: g.y, w: g.w, h: entry.h ?? g.h, ...(desktop != null ? { desktop } : {}) });
+  releaseForeign();
+  saveNow();
+  renderAll();
+  openWindow(entry);
+}
+
 // ---- second launch of `tyotor` (single instance): a window on the desktop it was launched on
-interface OpenReq { workspace?: string; project?: string; new?: boolean; desktop?: number }
+interface OpenReq { workspace?: string; project?: string; new?: boolean; quick?: boolean; desktop?: number }
 
 async function openOrMove(kind: "workspace" | "project", target: string, desktop?: number) {
   const ex = (S.windows || []).find((w) => w.kind === kind && w.target === target);
@@ -253,6 +303,7 @@ async function openOrMove(kind: "workspace" | "project", target: string, desktop
 
 async function handleOpenWindow(r: OpenReq, firstLaunch: boolean) {
   if (VIEW.kind !== "main") return; // the main window coordinates
+  if (r.quick) return toggleQuick(r.desktop);
   const find = <T extends { id: string; name: string }>(xs: T[], n: string) =>
     xs.find((x) => x.id === n) || xs.find((x) => x.name.toLowerCase() === n.toLowerCase());
   if (r.project) {
@@ -1000,6 +1051,7 @@ function paletteItems(): PItem[] {
     items.push({ kind: "project", label: p.name, hint: `${ws(p.workspaceId)?.name ?? ""} · ${p.cwd}`, run: () => { const first = inProject(p.id)[0]; first ? setFocus(first.id) : activate(p.workspaceId); } });
   const act = (label: string, hint: string, run: () => void) => items.push({ kind: "action", label, hint, run });
   act("Mission control", "Ctrl+Shift+M — every agent at a glance", () => toggleBoard(true));
+  act("Quick terminal (drop-down)", "bind `tyotor --quick` to a global hotkey", () => (VIEW.kind === "main" ? toggleQuick() : emit("ctl", { cmd: "open-window", quick: true })));
   act("Restore all", "start every autostart agent (all windows)", () => (emit("restore-all"), restoreAll()));
   act("New agent…", "Ctrl+Shift+A", () => editSession(undefined, S.activeWorkspace));
   act("New shell (split right)", "Ctrl+Shift+E", () => newShell(focusedId, "row"));
@@ -2468,6 +2520,11 @@ function activate(key: string) {
 const lastFocus = new Map<string, string>();
 
 function toggleSidebar() {
+  if (document.body.classList.contains("quick")) {
+    document.body.classList.toggle("quick-side"); // the quick terminal's sidebar is its own, off by default
+    for (const id of RT.keys()) fitSoon(id);
+    return;
+  }
   S.ui.sidebar = !S.ui.sidebar;
   document.body.classList.toggle("no-sidebar", !S.ui.sidebar);
   save();
@@ -3166,6 +3223,15 @@ addEventListener("resize", () => renderToolbar());
   document.body.classList.toggle("no-sidebar", !S.ui.sidebar);
   document.body.classList.toggle("broadcasting", S.ui.broadcast !== "off");
   document.body.classList.toggle("popout", VIEW.kind !== "main");
+  // the drop-down quick terminal: just the terminal, and the keyboard goes to it whenever it is shown
+  if (VIEW.kind === "workspace" && ws(VIEW.target || "")?.quick) {
+    document.body.classList.add("quick");
+    ME.onFocusChanged(({ payload: on }) => {
+      if (!on || document.querySelector(".modal-wrap, .palette-wrap")) return;
+      const id = focusedId || L.leaves(activeTab()?.host.layout)[0];
+      if (id) (setFocus(id), RT.get(id)?.term?.focus());
+    });
+  }
   const myEntry = () => (VIEW.kind === "main" ? (S.ui.mainGeom ??= {}) : S.windows.find((w) => w.label === LABEL));
 
   if (VIEW.kind === "main") {
@@ -3174,7 +3240,8 @@ addEventListener("resize", () => renderToolbar());
     if (g?.x != null && g?.y != null) await ME.setPosition(new LogicalPosition(g.x, g.y));
     placeOnDesktop(await ME.title(), g?.desktop);
     // reopen pop-outs where they were
-    for (const w of S.windows || []) if (!(await WebviewWindow.getByLabel(w.label))) openWindow(w);
+    // (the quick terminal stays away until its hotkey asks for it)
+    for (const w of S.windows || []) if (!w.quick && !(await WebviewWindow.getByLabel(w.label))) openWindow(w);
   } else {
     // closing a pop-out hands its agents back to the main window (they keep running)
     ME.onCloseRequested(() => {

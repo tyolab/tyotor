@@ -239,8 +239,19 @@ remove) and Xvfb (create with a stand-in, chip, panel, merge button). **Not veri
 worktree (trust prompt for the new folder is expected), repos with submodules, and `node_modules`-style
 untracked dependencies (a fresh worktree has none).
 
+**#4 drop-down quick terminal: BUILT 2026-12-15** (`tyotor --quick` → ctl `open-window {quick:true}` →
+main.ts `toggleQuick`; `Workspace.quick`, `WinView.quick`; ctl cap `quick`). The window is an ordinary
+workspace pop-out created with `decorations:false, alwaysOnTop, skipTaskbar`; it is hidden/shown, never
+closed, and not reopened at launch until asked. Geometry: monitor under the pointer, full width, 45% height
+(a dragged height is kept). Tested in Xvfb + xfwm4 (private D-Bus): show, hide when focused, focus when
+visible but unfocused, keyboard reaches the shell, stays away after a restart. **Not verified:** Eric's real
+desktop (panel struts, multi-monitor, HiDPI scale) and binding the hotkey (left to Eric).
+Test tip: Xvfb has no window manager; start one with
+`HOME=<fake> XDG_RUNTIME_DIR=<scratch> DISPLAY=:78 dbus-run-session -- xfwm4 --compositor=off`
+(Eric's own xfwm4 is the one with `DISPLAY=:0`; never kill by name).
+
 Remaining, suggested order:
-#4 drop-down quick terminal, #14 recording, #13 multi-machine deck. (#15 image paste is done.)
+#14 recording, #13 multi-machine deck. (#15 image paste is done.)
 
 ### P5: Housekeeping
 - `@xterm/addon-clipboard` is not needed: OSC 52 is handled manually.

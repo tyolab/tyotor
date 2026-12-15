@@ -16,6 +16,8 @@ import type { LNode } from "./layout";
 export interface Workspace {
   id: string;
   name: string;
+  /** the drop-down quick terminal's workspace (`tyotor --quick`) */
+  quick?: boolean;
   /** legacy grid hint; layout tree wins */
   cols: number;
   /** Terminator-style split tree (saved => exact layout restored) */
@@ -57,6 +59,8 @@ export interface WinView {
   desktop?: number;
   /** split view or one-session-per-tab view */
   mode?: ViewMode;
+  /** drop-down quick terminal: borderless, always on top, shown/hidden by `tyotor --quick` */
+  quick?: boolean;
 }
 
 export type ViewMode = "split" | "tabs";
