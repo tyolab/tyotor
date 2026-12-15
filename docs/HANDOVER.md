@@ -37,6 +37,7 @@ src-tauri/src/discover.rs  /proc scan, Claude pid files (~/.claude/sessions), tr
 src-tauri/src/headless.rs  restore / console (phone menu) / remote / attach / add / remove (no GUI)
 src-tauri/src/scan.rs      `tyotor scan` (+ --all): find conversations, name them, infer handles, flags
 src-tauri/src/usage.rs     token/cost/context meters from transcripts (incremental tail reader)
+src-tauri/src/sched.rs     `tyotor daemon`: scheduled prompts without the GUI (cron port, zones via `date`)
 src-tauri/src/parley.rs    Parley REST (/rooms-all, /box/rooms, /whoami), `parley notify` push sidecar
 src-tauri/src/extras.rs    notify CLI, desktop notify, Terminator layout import, bash OSC 133, prompt
                            jump, session peek, tmux search, X11 desktops (xdotool), project dir
@@ -52,7 +53,7 @@ runs, and all windows sync it via the `state-sync` event. Headless writes go thr
 ```bash
 cd /data/tyolab/ai/agents/tyotor
 npx tsc --noEmit                         # typecheck UI
-cd src-tauri && cargo test               # 11 unit tests (cron/time zones, scan, pty, discover…)
+cd src-tauri && cargo test               # 14 unit tests (cron/time zones, scan, pty, discover…)
 cd .. && npx tauri build --no-bundle     # release binary → src-tauri/target/release/tyotor
 ```
 `~/.local/bin/tyotor` (and the `tyodor` alias) symlink to the release binary. Eric picks up a new
@@ -167,12 +168,25 @@ name is the unique key; activity-only ordering is fine).
 Later: the JSON API for a native Reach view (sketch already posted in the room; mission control has
 the data).
 
-### P3: Headless scheduling
-Scheduled prompts only run while the GUI is open. Add a small daemon mode (`tyotor restore --daemon`,
-or the supervisor console process) that evaluates `schedules` for agents when **no GUI owns the ctl
-socket**. Delivery goes through `tmux send-keys`, with idle detection from Claude pid-file status or
-screen activity (`capture-pane`). Reuse the cron semantics from `src/cron.ts` (port to Rust, or keep
-the same rules). Log to `schedLog`.
+### P3: Headless scheduling: BUILT 2026-12-15
+`tyotor daemon` (`src-tauri/src/sched.rs`) runs scheduled prompts while **no GUI owns the ctl socket**.
+- It lives in its own tmux session `scheduler` on the Tyotor socket (respawn loop), created by
+  `headless::ensure_scheduler` at GUI start and by `tyotor restore`. Opt out: `settings.schedulerDaemon: false`.
+  One per state file (pid lock next to the ctl socket). `tyotor attach scheduler` shows its log.
+- Same rules as the GUI's `schedulerTick`: a due firing waits until the agent is idle (Claude status
+  file; otherwise the screen is unchanged between two 15 s checks), is not showing a `waitPatterns`
+  prompt, and no attached tmux client typed in the last 20 s. Then `tmux send-keys`. `wake` resumes a
+  stopped or hibernated agent through `start_one`. Results go to `schedLog` ("sent (no GUI)", "skipped …",
+  "missed (stayed busy)") and `lastKey`, so the GUI and the daemon never fire the same minute twice.
+- While a window is open it does nothing (one socket ping a minute). With nothing waiting it sleeps to
+  the next minute, so there is no busy polling.
+- Cron rules are a port of `src/cron.ts`. Time zones come from the system `date` (`TZ=<zone> date -d @t`),
+  so no tz database is compiled in; an unknown zone never fires.
+Tested on an isolated tmux server with bash stand-ins: send, wake a hibernated agent, skip a stopped one,
+Sydney and New York zones, GUI ↔ daemon handoff both ways, second daemon refused. **Not verified:** with
+a real Claude (status-file idle detection) and the "stayed busy" grace path.
+Known, older behaviour seen in testing: a schedule that falls due in the seconds after the GUI starts,
+before restore has reattached the agent, is logged "skipped (not running)" by the GUI.
 
 ### P4: Roadmap Batch 3 (see `ROADMAP.md` for the table)
 Suggested order: #2 search across all conversations (Eric needed it for aiit/ft-it), #11 team

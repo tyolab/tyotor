@@ -30,6 +30,10 @@ pub fn load() -> Value {
         .unwrap_or_else(|| json!({"workspaces": [], "sessions": [], "profiles": [], "settings": {}}))
 }
 
+pub fn save_state(st: &Value) {
+    save(st)
+}
+
 fn save(st: &Value) {
     // the "Default" workspace always sits last (same rule as the GUI)
     let mut st = st.clone();
@@ -280,6 +284,7 @@ pub fn restore() {
     }
     save(&st);
     ensure_supervisor(&set);
+    ensure_scheduler(&st, &set);
     ensure_reach_entry(&st, &set);
     for j in jobs {
         let _ = j.join();
@@ -316,6 +321,25 @@ pub fn ensure_supervisor(set: &pty::Settings) {
         .stderr(Stdio::null())
         .status();
     reach_pin(&set.tmux_socket, SUPERVISOR, "2", "Tyotor supervisor");
+}
+
+pub const SCHEDULER: &str = "scheduler";
+
+/// The headless scheduler (`tyotor daemon`) in its own tmux session, so scheduled prompts
+/// keep running when no window is open. Opt out with settings.schedulerDaemon = false.
+pub fn ensure_scheduler(st: &Value, set: &pty::Settings) {
+    if st["settings"]["schedulerDaemon"] == json!(false) || !pty::own_socket(set) || pty::tmux_has(&set.tmux_socket, SCHEDULER) {
+        return;
+    }
+    let exe = std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_else(|_| "tyotor".into());
+    let cmd = format!("while :; do {} daemon; sleep 5; done", pty::sh_quote(&exe));
+    let _ = tmux(set)
+        .args(["new-session", "-d", "-s", SCHEDULER, "-x", "100", "-y", "30"])
+        .args(state_env())
+        .args(["sh", "-c", &cmd])
+        .args([";", "set-option", "-t", SCHEDULER, "@reach_label", "Tyotor scheduler"])
+        .stderr(Stdio::null())
+        .status();
 }
 
 pub const REACH_ENTRY: &str = "tyotor";
