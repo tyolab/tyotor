@@ -145,6 +145,25 @@ export interface ToolButton {
   target?: Target;
 }
 
+/** Output trigger: a regex matched against each line an agent shows → notify / highlight / Parley. */
+export interface Trigger {
+  id: string;
+  on: boolean;
+  label: string;
+  /** regex (case-insensitive), matched per visible line */
+  pattern: string;
+  /** project name; empty = every project */
+  project?: string;
+  /** desktop notification */
+  notify?: boolean;
+  /** mark the pane (attention + a ⚡ chip in its header) */
+  highlight?: boolean;
+  /** post the matched line to this Parley room (as the box's "tyotor" identity) */
+  room?: string;
+  /** seconds before the same trigger may fire again for the same agent (default 60) */
+  cooldownSec?: number;
+}
+
 export interface Settings {
   backend: "tmux" | "pty";
   tmuxSocket: string;
@@ -166,6 +185,8 @@ export interface Settings {
   watchMaxPerHour: number;
   /** regexes matched against an agent's visible screen: a match = it is waiting for a human */
   waitPatterns: string[];
+  /** output triggers (regex → notify / highlight / Parley) */
+  triggers?: Trigger[];
   /** args every NEW agent of a profile starts with (project args override) */
   defaultArgs: Record<string, string[]>;
   fontSize: number;

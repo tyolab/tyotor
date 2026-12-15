@@ -11,7 +11,7 @@ import { WebviewWindow } from "@tauri-apps/api/webviewWindow";
 import type { TeamTemplate, TemplateAgent, AppState, Broadcast, Imported, LiveAgent, Peek, Project, ViewMode, WinView, RoomsSnapshot, Session, Target, TLayout, TmuxSession, ToolButton, Workspace } from "./types";
 import * as L from "./layout";
 import * as Cron from "./cron";
-import type { Schedule } from "./types";
+import type { Schedule, Trigger } from "./types";
 import { baseName, defaultState, ensureDefaultProject, groupFromHandle, migrate } from "./defaults";
 import { h, modal, ask, toast } from "./ui";
 
@@ -32,6 +32,11 @@ interface Runtime {
   status: "idle" | "busy" | "exited" | "stopped" | "starting" | "hibernated" | "waiting";
   /** Parley didn't confirm this pane's identity (gateway down / refused); retried every 90 s */
   unverified?: boolean;
+  /** output triggers: lines already handled, last firing per trigger, the chip shown */
+  trigSeen?: Map<string, number>;
+  trigAt?: number;
+  trigLast?: Record<string, number>;
+  trigHit?: { label: string; line: string; at: number };
   /** a prompt on screen is waiting for a human (permission dialog, y/n…) */
   waiting?: boolean;
   idleSince: number;
@@ -779,6 +784,7 @@ setInterval(() => {
   let dirty = false;
   for (const [id, rt] of RT) {
     checkWaiting(id, rt);
+    checkTriggers(id, rt);
     if (rt.waiting) {
       if (rt.status !== "waiting") (rt.status = "waiting"), (dirty = true);
       continue;
@@ -1005,6 +1011,7 @@ function paletteItems(): PItem[] {
   act("Import running agents…", "", importDialog);
   act("New team from template…", "a project with its agents, jobs, rooms and schedules", () => newTeamDialog());
   act("Settings…", "", settingsDialog);
+  act("⚡ Output triggers…", "regex on agent output → highlight / notify / Parley", triggersDialog);
   act("New workspace…", "Ctrl+Shift+T", addWorkspace);
   act("Broadcast: off", "Alt+O", () => setBroadcast("off"));
   act("Broadcast: group", "Alt+G", () => setBroadcast("group"));
@@ -1269,6 +1276,102 @@ function checkWaiting(id: string, rt: Runtime) {
     if (s) notifyPane(s, `${s.name} needs you`, "waiting for your answer on screen", "waiting");
   }
   rt.waiting = w;
+}
+
+// ---------------------------------------------------------------- output triggers (regex → notify / highlight / Parley)
+
+let trigRe: { t: Trigger; re: RegExp }[] = [], trigSrc = "";
+function triggerRules() {
+  const src = JSON.stringify(S.settings.triggers ?? []);
+  if (src !== trigSrc) {
+    trigSrc = src;
+    trigRe = (S.settings.triggers ?? []).filter((t) => t.on && t.pattern.trim()).flatMap((t) => { try { return [{ t, re: new RegExp(t.pattern, "i") }]; } catch { return []; } });
+  }
+  return trigRe;
+}
+
+/**
+ * Runs from the 1 s status tick, only for panes that printed something since the last look.
+ * A line fires a trigger once (remembered while it stays on screen and after), and a trigger
+ * fires at most once per cooldown per agent. What is on screen when a pane is first seen
+ * (reattach, restart) never fires.
+ */
+function checkTriggers(id: string, rt: Runtime) {
+  const rules = triggerRules();
+  if (!rules.length || !rt.running || !rt.term || rt.lastOut <= (rt.trigAt ?? 0)) return;
+  const s = sess(id);
+  if (!s || s.profile === "shell" || s.profile === "attach") return;
+  const first = !rt.trigSeen;
+  rt.trigAt = Date.now();
+  const seen = (rt.trigSeen ??= new Map());
+  const pname = proj(s.projectId)?.name ?? "";
+  const lines = screenText(rt).split("\n").map((l) => l.trim()).filter(Boolean);
+  for (const { t, re } of rules) {
+    if (t.project && t.project !== pname) continue;
+    for (const line of lines) {
+      if (!re.test(line)) continue;
+      const key = `${t.id}|${line}`;
+      const known = seen.has(key);
+      seen.set(key, Date.now());
+      if (known || first) continue;
+      const last = (rt.trigLast ??= {})[t.id] ?? 0;
+      if (Date.now() - last < (t.cooldownSec ?? 60) * 1000) continue;
+      rt.trigLast[t.id] = Date.now();
+      fireTrigger(s, rt, t, line);
+    }
+  }
+  if (seen.size > 300) for (const [k, at] of seen) if (Date.now() - at > 600000 || seen.size > 300) seen.delete(k);
+}
+
+function fireTrigger(s: Session, rt: Runtime, t: Trigger, line: string) {
+  const label = t.label || t.pattern;
+  if (t.highlight) {
+    rt.trigHit = { label, line, at: Date.now() };
+    if (!(document.hasFocus() && focusedId === s.id)) rt.attention = true;
+    renderSidebar();
+    renderHeads();
+  }
+  if (t.notify) invoke("desktop_notify", { title: `⚡ ${label} · ${s.name}`, body: line.slice(0, 200) }).catch(() => {});
+  if (t.room) {
+    const { gw, token } = parleyAuth();
+    invoke("parley_say", { room: t.room, body: `⚡ ${label}: ${s.name} (@${handle(s)}): ${line.slice(0, 400)}`, gw, token })
+      .catch((e) => toast(`trigger "${label}": could not post to ${t.room}: ${e}`));
+  }
+}
+
+function triggersDialog() {
+  const list: Trigger[] = JSON.parse(JSON.stringify(S.settings.triggers ?? []));
+  const box = h("div", { class: "scheds" });
+  const projects = [...new Set(S.projects.filter((p) => !p.isDefault).map((p) => p.name))].sort();
+  const cb = (t: Trigger, k: "on" | "notify" | "highlight", label: string, title: string) =>
+    h("label", { class: "follow", title }, [h("input", { type: "checkbox", checked: !!t[k], onchange: (e: Event) => (t[k] = (e.target as HTMLInputElement).checked) }), label]);
+  const draw = () => box.replaceChildren(...list.map((t, i) => h("div", { class: "sched" }, [
+    h("div", { class: "fr" }, [
+      cb(t, "on", "", "enabled"),
+      h("input", { value: t.label, placeholder: "label, e.g. build failed", oninput: (e: Event) => (t.label = (e.target as HTMLInputElement).value) }),
+      h("select", { title: "which agents", onchange: (e: Event) => (t.project = (e.target as HTMLSelectElement).value || undefined) },
+        [h("option", { value: "" }, ["every project"]), ...[...new Set([...projects, ...(t.project ? [t.project] : [])])].map((p) => h("option", { value: p, selected: t.project === p }, [p]))]),
+      h("button", { title: "remove", onclick: () => (list.splice(i, 1), draw()) }, ["✕"]),
+    ]),
+    h("input", { value: t.pattern, class: "mono", placeholder: "regex, matched against each line the agent shows — e.g. error\\[E\\d+\\]|FAILED|rate limit", oninput: (e: Event) => (t.pattern = (e.target as HTMLInputElement).value) }),
+    h("div", { class: "fr" }, [
+      cb(t, "highlight", "highlight pane", "mark the pane and show a ⚡ chip in its header"),
+      cb(t, "notify", "desktop notification", ""),
+      h("input", { value: t.room ?? "", placeholder: "post to Parley room (optional)", oninput: (e: Event) => (t.room = (e.target as HTMLInputElement).value.trim() || undefined) }),
+      h("input", { value: String(t.cooldownSec ?? 60), class: "mono", style: "width:64px;flex:none", title: "seconds before this trigger may fire again for the same agent", oninput: (e: Event) => (t.cooldownSec = Math.max(0, Number((e.target as HTMLInputElement).value) || 0)) }),
+    ]),
+  ])));
+  draw();
+  modal("⚡ Output triggers", [
+    h("p", { class: "hint" }, ["When a line an agent shows matches the regex: highlight its pane, send a desktop notification, and/or post the line to a Parley room. A line fires once; each trigger waits its cooldown (seconds, last box) per agent. Shells are ignored."]),
+    box,
+    h("div", { class: "fr" }, [h("button", { onclick: () => (list.push({ id: uid("tg"), on: true, label: "", pattern: "", highlight: true, notify: true }), draw()) }, ["＋ add trigger"])]),
+  ], () => {
+    for (const t of list) { try { new RegExp(t.pattern); } catch { return toast(`invalid regex: ${t.pattern}`), false; } }
+    S.settings.triggers = list.filter((t) => t.pattern.trim());
+    save();
+    return true;
+  }, "Save");
 }
 
 // ---------------------------------------------------------------- notifications & prompt jumps
@@ -2388,6 +2491,7 @@ function renderHeads() {
       handle(s) !== s.name ? h("span", { class: "ph" }, [`@${handle(s)}`]) : "",
       s.group ? h("span", { class: "pg" }, [s.group]) : "",
       rt.lastExit != null && s.profile === "shell" ? h("span", { class: rt.lastExit ? "exit bad" : "exit", title: "last command exit status" }, [rt.lastExit ? `✗ ${rt.lastExit}` : "✓"]) : "",
+      rt.trigHit ? h("span", { class: "chip trig", title: `${rt.trigHit.line}\n${new Date(rt.trigHit.at).toLocaleTimeString()} · click to clear`, onclick: (e: MouseEvent) => (e.stopPropagation(), (rt.trigHit = undefined), renderHeads()) }, [`⚡ ${rt.trigHit.label}`]) : "",
       rt.unverified && rt.running ? h("span", { class: "chip missing", title: `Parley hasn't confirmed "${realId(s)}" for this pane (gateway unreachable or the id was refused). It runs as "${handle(s)}"; Tyotor retries every 90 s.` }, ["⚠ identity unverified"]) : "",
       ROOMS.identity[handle(s)] === false ? h("span", { class: "chip missing", title: `Parley downgraded "${handle(s)}" to the box id — handle must be "${ROOMS.box}" or "${ROOMS.box}-…"` }, ["⚠ identity"]) : "",
       s.profile !== "shell" && s.profile !== "attach" ? roomChips(s) : "",

@@ -278,3 +278,6 @@ body.tabview #stabs { display: flex; align-items: stretch; }
 /* team templates */
 .team-prev { max-height: 180px; overflow-y: auto; margin: 6px 0; }
 .team-prev .bad { color: var(--bad); }
+
+/* output triggers */
+.chip.trig { background: #f0b45a22; border: 1px solid var(--busy); color: var(--busy); cursor: pointer; }

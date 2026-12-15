@@ -213,7 +213,16 @@ handles and rooms always use the slug. New agents get fresh schedule ids and no 
 with stand-ins (save, clash warning, create asleep). **Not verified:** "start now" with real agents; the
 split layout is not part of a template (new panes are placed automatically).
 
-Remaining, suggested order: #8 output triggers, #12 fork conversation (`--fork-session`), #10 git worktree per agent,
+**#8 output triggers: BUILT 2026-12-15** (main.ts `checkTriggers`, `fireTrigger`, `triggersDialog`;
+`parley::parley_say`). Checked from the existing 1 s status tick, only for panes that printed since the last
+look (no new loop). Per pane: `trigSeen` (trigger|line → time, capped 300), `trigLast` (cooldown), `trigHit`
+(chip). Parley posts go to `POST /rooms/<room>/messages {body, join:true}` with `X-Parley-Agent: tyotor`.
+Tested in Xvfb with stand-ins and a throwaway local gateway: first match posts + chip, same line again no
+fire, new line after cooldown fires, rule scoped to another project silent, nothing fires for old screen
+content after a GUI restart. **Not verified:** desktop notification (no D-Bus in the test), the live gateway,
+and headless: triggers only run while a window shows the pane.
+
+Remaining, suggested order: #12 fork conversation (`--fork-session`), #10 git worktree per agent,
 #4 drop-down quick terminal, #14 recording, #13 multi-machine deck. (#15 image paste is done.)
 
 ### P5: Housekeeping

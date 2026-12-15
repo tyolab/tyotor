@@ -262,6 +262,30 @@ fn send(method: &str, path: &str, body: serde_json::Value, gw: &Option<String>, 
     }
 }
 
+/// Post to a room as this box's own "tyotor" identity (output triggers). Joins if needed.
+#[tauri::command]
+pub async fn parley_say(room: String, body: String, gw: Option<String>, token: Option<String>) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let (gw, token) = creds(gw, token).ok_or("no Parley credentials")?;
+        let http = ureq::AgentBuilder::new().timeout(Duration::from_secs(4)).build();
+        let res = http
+            .post(&format!("{gw}/rooms/{room}/messages"))
+            .set("Authorization", &format!("Bearer {token}"))
+            .set("X-Parley-Agent", "tyotor")
+            .send_json(serde_json::json!({"body": body, "join": true}));
+        match res {
+            Ok(r) => {
+                let v: serde_json::Value = r.into_json().map_err(|e| e.to_string())?;
+                if v["ok"] == serde_json::Value::Bool(false) { Err(v["reason"].as_str().unwrap_or("refused").to_string()) } else { Ok(()) }
+            }
+            Err(ureq::Error::Status(code, r)) => Err(format!("{code}: {}", r.into_string().unwrap_or_default().trim())),
+            Err(e) => Err(e.to_string()),
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 /// Is Parley configured on this box at all? (No credentials = no check-in, no chip.)
 pub fn configured(gw: &Option<String>, token: &Option<String>) -> bool {
     creds(gw.clone(), token.clone()).is_some()

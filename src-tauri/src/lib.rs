@@ -361,6 +361,7 @@ pub fn run() {
             pty::tmux_list,
             parley::parley_rooms,
             parley::parley_agent_meta,
+            parley::parley_say,
             extras::desktop_notify,
             extras::terminator_layouts,
             extras::tmux_prompt_jump,
