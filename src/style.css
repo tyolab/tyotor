@@ -274,3 +274,7 @@ body.tabview #stabs { display: flex; align-items: stretch; }
 /* tab rows scroll sideways without a visible scrollbar (GTK draws an overlay bar on hover) */
 #tabs, #stabs { scrollbar-width: none; }
 #tabs::-webkit-scrollbar, #stabs::-webkit-scrollbar { display: none; width: 0; height: 0; }
+
+/* team templates */
+.team-prev { max-height: 180px; overflow-y: auto; margin: 6px 0; }
+.team-prev .bad { color: var(--bad); }

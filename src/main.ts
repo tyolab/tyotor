@@ -8,7 +8,7 @@ import { Channel, invoke } from "@tauri-apps/api/core";
 import { emit, listen } from "@tauri-apps/api/event";
 import { getCurrentWindow, LogicalPosition, LogicalSize } from "@tauri-apps/api/window";
 import { WebviewWindow } from "@tauri-apps/api/webviewWindow";
-import type { AppState, Broadcast, Imported, LiveAgent, Peek, Project, ViewMode, WinView, RoomsSnapshot, Session, Target, TLayout, TmuxSession, ToolButton, Workspace } from "./types";
+import type { TeamTemplate, TemplateAgent, AppState, Broadcast, Imported, LiveAgent, Peek, Project, ViewMode, WinView, RoomsSnapshot, Session, Target, TLayout, TmuxSession, ToolButton, Workspace } from "./types";
 import * as L from "./layout";
 import * as Cron from "./cron";
 import type { Schedule } from "./types";
@@ -1003,6 +1003,7 @@ function paletteItems(): PItem[] {
   act("Search scrollback", "Ctrl+Shift+F", () => f && openSearch(f));
   act("Search all conversations…", "Ctrl+Shift+S — full text, every agent on this machine", openConvSearch);
   act("Import running agents…", "", importDialog);
+  act("New team from template…", "a project with its agents, jobs, rooms and schedules", () => newTeamDialog());
   act("Settings…", "", settingsDialog);
   act("New workspace…", "Ctrl+Shift+T", addWorkspace);
   act("Broadcast: off", "Alt+O", () => setBroadcast("off"));
@@ -1015,6 +1016,7 @@ function paletteItems(): PItem[] {
     act(`Edit ${f.name}…`, "rename, rooms, job", () => editSession(f));
     act(`Move ${f.name} to group…`, "", () => moveToGroupDialog(f));
     act(`⏰ Schedules for ${f.name}…`, "cron prompts", () => schedulesDialog(f));
+    act(`Save project ${proj(f.projectId)?.name} as team template…`, "reuse its agents, jobs, rooms and schedules", () => saveTeamTemplate(proj(f.projectId)!));
     act(`Open project ${proj(f.projectId)?.name} in its own window`, "", () => popOut("project", f.projectId));
   }
   return items;
@@ -1978,6 +1980,8 @@ function projectMenu(e: MouseEvent, p: Project) {
     ["-", () => {}],
     ["Rename…", async () => { const v = await ask("Project name", "", p.name); if (v) (p.name = v.trim()), save(), renderSidebar(); }],
     ["Default directory…", async () => { const v = await ask("Default directory for new agents", "", p.cwd || HOME); if (v != null) (p.cwd = v.trim()), save(), renderSidebar(); }],
+    ["Save as team template…", () => saveTeamTemplate(p)],
+    ["New team from template…", () => newTeamDialog(p.workspaceId)],
     ["Default rooms…", async () => { const v = await ask("Intended rooms for new agents (comma separated)", "", (p.rooms || []).join(", ")); if (v != null) (p.rooms = v.split(",").map((x) => x.trim()).filter(Boolean)), save(); }],
     ...others.map((w) => [`Move project to ${w.name}`, () => moveProject(p, w.id)] as [string, () => void]),
     ...(p.isDefault ? [] : [["Delete project (agents move to Default)", () => {
@@ -1987,6 +1991,108 @@ function projectMenu(e: MouseEvent, p: Project) {
       save(); renderAll();
     }] as [string, () => void]]),
   ]);
+}
+
+// ---------------------------------------------------------------- team templates ("new market")
+
+const slugOf = (t: string) => t.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+const escRe = (t: string) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/** replace the team's name (and its slug) by {team} / {slug}, so the template fits any team.
+ *  Identifiers (handles, rooms) only ever get {slug}. */
+function generalise(text: string, team: string, ident = false): string {
+  const sl = slugOf(team);
+  let out = team.length >= 2 ? text.replace(new RegExp(escRe(team), "gi"), ident ? "{slug}" : "{team}") : text;
+  if (sl.length >= 2) out = out.replace(new RegExp(escRe(sl), "gi"), "{slug}");
+  return out;
+}
+const fillTeam = (text: string, team: string) => text.replace(/\{team\}/g, team).replace(/\{slug\}/g, slugOf(team));
+const fillIdent = (text: string, team: string) => text.replace(/\{team\}|\{slug\}/g, slugOf(team));
+
+async function saveTeamTemplate(p: Project) {
+  const agents = inProject(p.id).filter((x) => x.profile !== "shell" && x.profile !== "attach");
+  if (!agents.length) return toast(`${p.name} has no agents to save`);
+  const name = (await ask("Save as team template", `template name · ${agents.length} agents · "${p.name}" in names, handles, rooms and jobs becomes {team} / {slug}`, p.name))?.trim();
+  if (!name) return;
+  const g = (t: string) => generalise(t, p.name), gi = (t: string) => generalise(t, p.name, true);
+  const t: TeamTemplate = {
+    id: uid("tt"), name, profile: p.profile, args: p.args, rooms: (p.rooms || []).map(gi),
+    agents: agents.map((x): TemplateAgent => ({
+      name: g(x.name), handle: x.agent ? gi(x.agent.replace(/#\d+$/, "")) : undefined, profile: x.profile, group: g(x.group || ""), args: [...x.args],
+      job: x.job ? g(x.job) : undefined, rooms: x.rooms.map(gi),
+      watch: x.watch ? { ...x.watch, rooms: x.watch.rooms.map(gi) } : undefined,
+      schedules: x.schedules?.map((sc) => ({ id: sc.id, on: sc.on, cron: sc.cron, tz: sc.tz, prompt: g(sc.prompt), wake: sc.wake, graceMin: sc.graceMin })),
+    })),
+  };
+  S.templates = [...(S.templates || []).filter((x) => x.name !== name), t];
+  save();
+  toast(`template "${name}" saved (${agents.length} agents)`);
+}
+
+/** agents a template would create for a team name; names/handles already on the deck are flagged */
+function teamPreview(t: TeamTemplate, team: string) {
+  const names = new Set(S.sessions.map((x) => x.name)), handles = new Set(S.sessions.map((x) => realId(x)));
+  return t.agents.map((a) => {
+    const name = fillTeam(a.name, team), hd = a.handle ? fillIdent(a.handle, team) : undefined;
+    return { a, name, handle: hd, clash: names.has(name) || handles.has(hd || name) };
+  });
+}
+
+function newTeamDialog(wid?: string) {
+  const list = S.templates || [];
+  if (!list.length) return toast("no team templates yet: right-click a project → Save as team template");
+  const row = (l: string, el: HTMLElement) => h("label", { class: "fr" }, [h("span", {}, [l]), el]);
+  const tsel = h("select", {}, list.map((t) => h("option", { value: t.id }, [`${t.name} (${t.agents.length} agents)`]))) as HTMLSelectElement;
+  const team = h("input", { placeholder: "team name, e.g. FX - Silver" }) as HTMLInputElement;
+  const dir = h("input", { placeholder: "folder for its agents", value: proj(sess(focusedId)?.projectId || "")?.cwd || HOME }) as HTMLInputElement;
+  const wsel = h("select", {}, [...S.workspaces.map((w) => h("option", { value: w.id, selected: w.id === (wid || S.activeWorkspace) }, [w.name])), h("option", { value: "" }, ["new workspace (named after the team)"])]) as HTMLSelectElement;
+  const go = h("input", { type: "checkbox" }) as HTMLInputElement;
+  const prev = h("div", { class: "hint team-prev" });
+  const cur = () => list.find((t) => t.id === tsel.value)!;
+  const draw = () => {
+    const tn = team.value.trim() || "{team}";
+    prev.replaceChildren(...teamPreview(cur(), tn).map((r) => h("div", { class: r.clash ? "bad" : "" }, [
+      `${r.clash ? "⚠ already on the deck: " : ""}${r.name}${r.handle ? ` @${r.handle}` : ""} · ${r.a.profile}${r.a.group ? ` · ${fillTeam(r.a.group, tn)}` : ""}${r.a.rooms.length ? ` · rooms ${r.a.rooms.map((x) => fillIdent(x, tn)).join(", ")}` : ""}${r.a.schedules?.length ? ` · ⏰${r.a.schedules.length}` : ""}${r.a.watch?.on ? " · 👁" : ""}`,
+    ])));
+  };
+  tsel.addEventListener("change", draw);
+  team.addEventListener("input", draw);
+  const del = h("button", { onclick: (e: MouseEvent) => {
+    e.preventDefault();
+    const t = cur();
+    S.templates = list.filter((x) => x.id !== t.id);
+    save();
+    toast(`template "${t.name}" deleted`);
+    document.querySelector(".modal-wrap")?.remove();
+  } }, ["Delete this template"]);
+  draw();
+  modal("New team from template", [
+    row("Template", tsel), row("Team name", team), row("Folder", dir), row("Workspace", wsel),
+    row("Start the agents now", go), h("div", { class: "hint" }, ["Unticked: they are added asleep (💤) and start when you resume them."]),
+    prev, del,
+  ], () => {
+    const tn = team.value.trim();
+    if (!tn) return toast("give the team a name"), false;
+    const t = cur(), rows = teamPreview(t, tn);
+    if (rows.some((r) => r.clash)) return toast("some of these names or handles are already on the deck: pick another team name"), false;
+    let w = S.workspaces.find((x) => x.id === wsel.value);
+    if (!w) (w = { id: uid("ws"), name: tn, cols: 0 }), S.workspaces.push(w), defProject(w.id);
+    const f = (x: string) => fillTeam(x, tn), fi = (x: string) => fillIdent(x, tn);
+    const p: Project = { id: uid("pj"), name: tn, workspaceId: w.id, cwd: dir.value.trim(), profile: t.profile, args: t.args, rooms: (t.rooms || []).map(fi), order: Date.now() };
+    S.projects.push(p);
+    const made: Session[] = rows.map((r, i) => ({
+      id: uid("s"), name: r.name, agent: r.handle, profile: r.a.profile, workspaceId: w!.id, projectId: p.id, group: f(r.a.group), cwd: p.cwd || HOME,
+      args: [...r.a.args], job: r.a.job ? f(r.a.job) : undefined, rooms: r.a.rooms.map(fi), autostart: true, order: Date.now() + i, hibernated: !go.checked,
+      watch: r.a.watch ? { ...r.a.watch, rooms: r.a.watch.rooms.map(fi) } : undefined,
+      schedules: r.a.schedules?.map((sc) => ({ ...sc, id: uid("sc"), prompt: f(sc.prompt), lastKey: undefined })),
+    }));
+    S.sessions.push(...made);
+    saveNow();
+    renderAll();
+    toast(`team "${tn}": ${made.length} agents added${go.checked ? ", starting" : " asleep"}`);
+    if (go.checked) restoreList(made);
+    return true;
+  }, "Create team");
 }
 
 async function newProject(wid: string): Promise<Project | undefined> {

@@ -176,8 +176,34 @@ export interface Settings {
   autoHibernateMin: number;
 }
 
+/** One agent of a team template. Text fields may contain {team} and {slug}. */
+export interface TemplateAgent {
+  name: string;
+  handle?: string;
+  profile: string;
+  group: string;
+  args: string[];
+  job?: string;
+  rooms: string[];
+  watch?: Watch;
+  schedules?: Schedule[];
+}
+
+/** A reusable team ("new market"): a project's agents with their jobs, rooms, watches and schedules. */
+export interface TeamTemplate {
+  id: string;
+  name: string;
+  /** project defaults */
+  profile?: string;
+  args?: string[];
+  rooms?: string[];
+  agents: TemplateAgent[];
+}
+
 export interface AppState {
   version: 1;
+  /** team templates (optional; older state files have none) */
+  templates?: TeamTemplate[];
   workspaces: Workspace[];
   projects: Project[];
   /** pop-out windows (the main window is implicit) */

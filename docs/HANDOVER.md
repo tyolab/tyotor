@@ -207,8 +207,13 @@ before restore has reattached the agent, is logged "skipped (not running)" by th
 - Build note: **always `npx tauri build --no-bundle`**. A plain `cargo build --release` produces a binary
   that loads the dev URL ("Could not connect to localhost"), and `~/.local/bin/tyotor` points at it.
 
-Remaining, suggested order: #11 team
-templates, #8 output triggers, #12 fork conversation (`--fork-session`), #10 git worktree per agent,
+**#11 team templates: BUILT 2026-12-15** (main.ts `saveTeamTemplate`, `newTeamDialog`; types `TeamTemplate`).
+GUI only (`tyotor add` already covers scripting). `state.templates[]`; placeholders `{team}` and `{slug}`;
+handles and rooms always use the slug. New agents get fresh schedule ids and no `lastKey`. Tested in Xvfb
+with stand-ins (save, clash warning, create asleep). **Not verified:** "start now" with real agents; the
+split layout is not part of a template (new panes are placed automatically).
+
+Remaining, suggested order: #8 output triggers, #12 fork conversation (`--fork-session`), #10 git worktree per agent,
 #4 drop-down quick terminal, #14 recording, #13 multi-machine deck. (#15 image paste is done.)
 
 ### P5: Housekeeping

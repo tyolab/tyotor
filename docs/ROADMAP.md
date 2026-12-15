@@ -40,7 +40,7 @@ sidebars see agents in other windows).
 | 4 | ☐ Drop-down quick terminal (global hotkey) | Guake / Ghostty | X11 global hotkey via the desktop's keyboard settings calling `tyotor --quick`. |
 | 8 | ☐ Output triggers (regex → notify / highlight / Parley) | iTerm2 | per project rules. |
 | 10 | ☐ Git worktree per coding agent + diff/merge panel | Claude Squad / Crystal | for repos with several agents (store-backend). |
-| 11 | ☐ Team templates ("new market") | Terminator layouts / tmuxinator | spawn agents with jobs, rooms, layout. |
+| 11 | ☑ Team templates ("new market") | Terminator layouts / tmuxinator | Right-click a project → *Save as team template*: its agents with profile, args, group, job, rooms, watch and schedules; the project name becomes `{team}` (text) / `{slug}` (handles, rooms). *New team from template…* (palette or project menu): team name, folder, workspace → a new project with those agents, asleep unless "start now". Names or handles already on the deck block the create. Stored in `state.templates`. |
 | 12 | ☐ Fork conversation (`--fork-session`) | Claude Code | sibling agent from a conversation. |
 | 13 | ☐ Multi-machine deck | — | agents on other boxes via Parley / tyoman. |
 | 14 | ☐ Session recording (asciinema) | asciinema | audit trail. |
