@@ -70,6 +70,9 @@ pub struct Profile {
     pub resume_args: Vec<String>,
     /// Fallback when the id is unknown but the agent ran before (cwd-scoped "continue").
     pub resume_last_args: Vec<String>,
+    /// Args to branch a new conversation off an existing one: {fork} = the source id,
+    /// {sid} (optional) = the preassigned id of the branch.
+    pub fork_args: Vec<String>,
 }
 
 #[derive(Debug, Deserialize, Clone)]
@@ -126,6 +129,9 @@ pub struct SpawnReq {
     pub args: Vec<String>,
     #[serde(default)]
     pub session_id: Option<String>,
+    /// conversation this one branches from; used until the branch has a transcript of its own
+    #[serde(default)]
+    pub fork_of: Option<String>,
     #[serde(default)]
     pub launched_before: bool,
     #[serde(default)]
@@ -252,7 +258,12 @@ pub fn tmux_has(socket: &Option<String>, name: &str) -> bool {
 pub fn build_agent_line(req: &SpawnReq, p: &Profile) -> (String, Option<String>, String) {
     let known = req.session_id.clone().filter(|s| !s.is_empty() && !req.fresh);
     let preassign = p.new_args.iter().any(|a| a.contains("{sid}"));
+    let fork = req.fork_of.clone().filter(|f| !f.is_empty() && !req.fresh && !p.fork_args.is_empty());
+    let fork_pre = p.fork_args.iter().any(|a| a.contains("{sid}"));
     let (tmpl, sid, mode): (&Vec<String>, Option<String>, &str) = match known {
+        // a branch that never got a transcript of its own: fork again (under the same id if it has one)
+        Some(id) if fork.is_some() && fork_pre && !discover::transcript_exists(&p.id, &id) => (&p.fork_args, Some(id), "fork"),
+        None if fork.is_some() && !req.launched_before => (&p.fork_args, fork_pre.then(|| uuid::Uuid::new_v4().to_string()), "fork"),
         // A preassigned id whose transcript was never written: start it again under the same id.
         Some(id) if preassign && !discover::transcript_exists(&p.id, &id) => (&p.new_args, Some(id), "new"),
         Some(id) if !p.resume_args.is_empty() => (&p.resume_args, Some(id), "resume"),
@@ -262,6 +273,7 @@ pub fn build_agent_line(req: &SpawnReq, p: &Profile) -> (String, Option<String>,
     let agent = req.agent.clone().filter(|a| !a.is_empty()).unwrap_or_else(|| req.name.clone());
     let sub = |a: &str| {
         a.replace("{sid}", sid.as_deref().unwrap_or(""))
+            .replace("{fork}", req.fork_of.as_deref().unwrap_or(""))
             .replace("{name}", &req.name)
             .replace("{agent}", &agent)
             .replace("{cwd}", &req.cwd)
@@ -690,18 +702,18 @@ mod tests {
         SpawnReq {
             id: "s1".into(), kind: "agent".into(), profile: None, name: "trader asx".into(), agent: Some("work3-agent-asx#1".into()),
             real_id: None, job: None, legacy_handle: None,
-            cwd: "/tmp".into(), args: v(&["--dangerously-skip-permissions"]), session_id: sid.map(Into::into), launched_before: before,
+            cwd: "/tmp".into(), args: v(&["--dangerously-skip-permissions"]), session_id: sid.map(Into::into), fork_of: None, launched_before: before,
             fresh: false, startup: None, tmux_name: None, env: Default::default(), cols: 80, rows: 24,
         }
     }
     fn claude() -> Profile {
         Profile { id: "claude".into(), command: "claude".into(), args: vec![],
             new_args: v(&["--session-id", "{sid}", "-n", "{name}"]), resume_args: v(&["--resume", "{sid}", "-n", "{name}"]),
-            resume_last_args: v(&["--continue"]) }
+            resume_last_args: v(&["--continue"]), fork_args: v(&["--resume", "{fork}", "--fork-session", "--session-id", "{sid}", "-n", "{name}"]) }
     }
     fn codex() -> Profile {
         Profile { id: "codex".into(), command: "codex".into(), args: vec![], new_args: vec![],
-            resume_args: v(&["resume", "{sid}"]), resume_last_args: v(&["resume", "--last"]) }
+            resume_args: v(&["resume", "{sid}"]), resume_last_args: v(&["resume", "--last"]), fork_args: v(&["fork", "{fork}"]) }
     }
 
     #[test]
@@ -710,6 +722,33 @@ mod tests {
         let sid = sid.unwrap();
         assert_eq!(mode, "new");
         assert_eq!(line, format!("claude --session-id {sid} -n 'trader asx' --dangerously-skip-permissions"));
+    }
+    #[test]
+    fn fork_branches_until_it_has_its_own_transcript() {
+        let mut r = req(None, false);
+        r.fork_of = Some("src-id".into());
+        let (line, sid, mode) = build_agent_line(&r, &claude());
+        let sid = sid.unwrap();
+        assert_eq!(mode, "fork");
+        assert_eq!(line, format!("claude --resume src-id --fork-session --session-id {sid} -n 'trader asx' --dangerously-skip-permissions"));
+        // started once but no transcript was written: fork again under the same id
+        r.session_id = Some("00000000-0000-0000-0000-000000000000".into());
+        r.launched_before = true;
+        let (line, sid, mode) = build_agent_line(&r, &claude());
+        assert_eq!((mode.as_str(), sid.as_deref()), ("fork", Some("00000000-0000-0000-0000-000000000000")));
+        assert!(line.contains("--resume src-id --fork-session"));
+        // codex has no preassigned id: fork on the first start, resume-last afterwards
+        let mut c = req(None, false);
+        c.fork_of = Some("src-id".into());
+        assert_eq!(build_agent_line(&c, &codex()).0, "codex fork src-id --dangerously-skip-permissions");
+        c.launched_before = true;
+        assert_eq!(build_agent_line(&c, &codex()).2, "resume-last");
+        // a profile without a fork command starts new
+        let mut np = claude();
+        np.fork_args.clear();
+        r.session_id = None;
+        r.launched_before = false;
+        assert_eq!(build_agent_line(&r, &np).2, "new");
     }
     #[test]
     fn claude_unknown_transcript_restarts_same_id() {

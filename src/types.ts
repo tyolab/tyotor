@@ -7,6 +7,8 @@ export interface Profile {
   newArgs: string[];
   resumeArgs: string[];
   resumeLastArgs: string[];
+  /** branch off an existing conversation: {fork} = source id, {sid} = preassigned id of the branch */
+  forkArgs?: string[];
 }
 
 import type { LNode } from "./layout";
@@ -86,6 +88,8 @@ export interface Session {
   /** the agent's own conversation id (claude/codex/pi …) */
   sessionId?: string;
   launchedBefore?: boolean;
+  /** conversation this agent was forked from (used until it has a transcript of its own) */
+  forkOf?: string;
   autostart: boolean;
   tmuxName?: string;
   /** role brief; sent only when the agent has to start fresh */

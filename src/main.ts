@@ -622,7 +622,7 @@ async function start(s: Session, opts: { fresh?: boolean; adoptOnly?: boolean } 
       req: {
         id: s.id, kind, profile, name: s.name, agent: handle(s), realId: realId(s), job: s.job, legacyHandle: s.legacyHandle,
         cwd: s.cwd || HOME, args: s.args,
-        sessionId: s.sessionId, launchedBefore: !!s.launchedBefore, fresh: !!opts.fresh,
+        sessionId: s.sessionId, forkOf: s.forkOf, launchedBefore: !!s.launchedBefore, fresh: !!opts.fresh,
         startup: s.startup, tmuxName: s.tmuxName, cols: term.cols, rows: term.rows,
         // one waker per pane: if Tyotor watches it, Parley's Stop-hook stays quiet
         env: s.watch?.on ? { PARLEY_STOP_MODE: "off" } : {},
@@ -1021,6 +1021,7 @@ function paletteItems(): PItem[] {
     act(`Hibernate ${f.name}`, "free its memory", () => hibernate(f));
     act(`${f.watch?.on ? "Stop watching" : "Watch"} rooms: ${f.name}`, "", () => setWatch(f, !f.watch?.on));
     act(`Edit ${f.name}…`, "rename, rooms, job", () => editSession(f));
+    act(`⑂ Fork ${f.name}…`, "a sibling agent that starts from this conversation", () => forkSession(f));
     act(`Move ${f.name} to group…`, "", () => moveToGroupDialog(f));
     act(`⏰ Schedules for ${f.name}…`, "cron prompts", () => schedulesDialog(f));
     act(`Save project ${proj(f.projectId)?.name} as team template…`, "reuse its agents, jobs, rooms and schedules", () => saveTeamTemplate(proj(f.projectId)!));
@@ -2096,6 +2097,35 @@ function projectMenu(e: MouseEvent, p: Project) {
   ]);
 }
 
+// ---------------------------------------------------------------- fork a conversation (a sibling agent that starts from the same history)
+
+async function forkSession(s: Session) {
+  const p = S.profiles.find((x) => x.id === s.profile);
+  if (!p?.forkArgs?.length) return toast(`${s.profile} has no fork command (profile.forkArgs)`);
+  if (!s.sessionId) return toast(`${s.name} has no conversation yet`);
+  const name = (await ask(`Fork ${s.name}`, "name of the new agent: it starts with this conversation's history and goes its own way", `${s.name} fork`))?.trim();
+  if (!name) return;
+  if (S.sessions.some((x) => x.name === name)) return toast(`"${name}" is already on the deck`);
+  // its own Parley handle: the source's (no badge) + a suffix nobody uses yet
+  let agent: string | undefined;
+  if (s.agent) {
+    const base = `${realId(s)}-fork`;
+    agent = base;
+    for (let n = 2; S.sessions.some((x) => realId(x) === agent); n++) agent = `${base}${n}`;
+  }
+  const f: Session = {
+    id: uid("s"), name, agent, profile: s.profile, workspaceId: s.workspaceId, projectId: s.projectId, group: s.group, cwd: s.cwd, args: [...s.args],
+    job: s.job, rooms: [...s.rooms], forkOf: s.sessionId, autostart: true, order: Date.now(),
+  };
+  S.sessions.push(f);
+  const hh = host(s);
+  if (hh) hh.layout = L.split(hh.layout, s.id, f.id, "row");
+  saveNow();
+  renderAll();
+  setFocus(f.id);
+  start(f);
+}
+
 // ---------------------------------------------------------------- team templates ("new market")
 
 const slugOf = (t: string) => t.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
@@ -2626,6 +2656,7 @@ function sessMenu(e: MouseEvent, s: Session) {
     ["Move to group…", () => moveToGroupDialog(s)],
     ...projectsIn(s.workspaceId).filter((p) => p.id !== s.projectId).map((p) => [`Move to project ${p.name}`, () => { s.projectId = p.id; save(); renderSidebar(); }] as [string, () => void]),
     ...S.workspaces.filter((w) => w.id !== s.workspaceId).map((w) => [`Move to tab ${w.name}`, () => { moveTo(s, w.id); save(); renderAll(); }] as [string, () => void]),
+    ...(s.sessionId && S.profiles.find((x) => x.id === s.profile)?.forkArgs?.length ? [["⑂ Fork conversation…", () => forkSession(s)] as [string, () => void]] : []),
     ["Copy session id", () => copyText(s.sessionId || "")],
     ["-", () => {}],
     ["Close pane / remove (Ctrl+Shift+W)", () => closePane(s)],

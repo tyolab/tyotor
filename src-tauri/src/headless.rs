@@ -120,6 +120,7 @@ fn req_for(st: &Value, s: &Value) -> pty::SpawnReq {
         cwd: str_(s, "cwd"),
         args: s["args"].as_array().into_iter().flatten().filter_map(|a| a.as_str().map(String::from)).collect(),
         session_id: s["sessionId"].as_str().map(String::from),
+        fork_of: s["forkOf"].as_str().map(String::from),
         launched_before: s["launchedBefore"].as_bool().unwrap_or(false),
         fresh: false,
         startup: s["startup"].as_str().map(String::from),

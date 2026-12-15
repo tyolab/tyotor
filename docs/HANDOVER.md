@@ -222,7 +222,15 @@ fire, new line after cooldown fires, rule scoped to another project silent, noth
 content after a GUI restart. **Not verified:** desktop notification (no D-Bus in the test), the live gateway,
 and headless: triggers only run while a window shows the pane.
 
-Remaining, suggested order: #12 fork conversation (`--fork-session`), #10 git worktree per agent,
+**#12 fork conversation: BUILT 2026-12-15** (`Profile.forkArgs`, `Session.forkOf`, `pty::build_agent_line`
+mode `fork`, main.ts `forkSession`). The fork command is used until the branch has a transcript of its own
+(Claude writes none before the first prompt), then normal resume. `migrate` adds `forkArgs` to stock
+claude/codex profiles. Works headless too (`req_for` passes `forkOf`). Tested: unit test, Xvfb with a
+stand-in profile, and the real `claude --resume X --fork-session --session-id Y -n N` in an isolated tmux
+(history loaded, source file unchanged, no prompt sent). **Not verified:** that Claude stores the branch
+under the preassigned id after its first prompt, and `codex fork`.
+
+Remaining, suggested order: #10 git worktree per agent,
 #4 drop-down quick terminal, #14 recording, #13 multi-machine deck. (#15 image paste is done.)
 
 ### P5: Housekeeping

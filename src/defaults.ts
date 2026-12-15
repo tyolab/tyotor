@@ -10,12 +10,14 @@ export const DEFAULT_PROFILES: Profile[] = [
     newArgs: ["--session-id", "{sid}", "-n", "{name}"],
     resumeArgs: ["--resume", "{sid}", "-n", "{name}"],
     resumeLastArgs: ["--continue", "-n", "{name}"],
+    forkArgs: ["--resume", "{fork}", "--fork-session", "--session-id", "{sid}", "-n", "{name}"],
   },
   {
     id: "codex", label: "Codex", command: "codex", args: [],
     newArgs: [],
     resumeArgs: ["resume", "{sid}"],
     resumeLastArgs: ["resume", "--last"],
+    forkArgs: ["fork", "{fork}"],
   },
   {
     id: "gemini", label: "Gemini CLI", command: "gemini", args: [],
@@ -108,6 +110,11 @@ export function migrate(s: Partial<AppState>): AppState {
   const out: AppState = { ...d, ...s, settings: { ...d.settings, ...(s.settings || {}) }, ui: { ...d.ui, ...(s.ui || {}) } } as AppState;
   const have = new Set(out.profiles.map((p) => p.id));
   for (const p of DEFAULT_PROFILES) if (!have.has(p.id)) out.profiles.push(p);
+  // fork templates arrived later: give them to the stock profiles the user still has unchanged commands for
+  for (const p of out.profiles) {
+    const d0 = DEFAULT_PROFILES.find((x) => x.id === p.id);
+    if (d0?.forkArgs && !p.forkArgs && p.command === d0.command) p.forkArgs = d0.forkArgs;
+  }
   if (!out.toolbar.some((b) => b.action === "watch-on"))
     out.toolbar.push(...DEFAULT_TOOLBAR.filter((b) => b.action === "watch-on" || b.action === "watch-off"));
   for (const b of out.toolbar) if ((b.action as string) === "rejoin-rooms") (b.action = "join-intended"), (b.label = "Join intended rooms");
