@@ -1606,6 +1606,61 @@ function attachBgJob(j: BgJob) {
 
 // ---------------------------------------------------------------- remote boxes (ssh)
 
+/** "Where on the deck?" rows for a dialog: workspace and project (existing or a new one, named
+ *  here) and an optional group. `suggest()` names the project when the field is left empty. */
+function placePicker(suggest: () => string) {
+  const NEW = "\u0000new";
+  const wsSel = h("select", {}, []) as HTMLSelectElement;
+  const wsNew = h("input", { type: "text", placeholder: "name of the new workspace" }) as HTMLInputElement;
+  const pjSel = h("select", {}, []) as HTMLSelectElement;
+  const pjNew = h("input", { type: "text" }) as HTMLInputElement;
+  const group = h("input", { type: "text", placeholder: "optional" }) as HTMLInputElement;
+  wsSel.replaceChildren(...S.workspaces.filter((w) => !w.quick).map((w) => h("option", { value: w.id, selected: w.id === S.activeWorkspace }, [w.name])), h("option", { value: NEW }, ["＋ new workspace…"]));
+  const fillProjects = () => {
+    const want = suggest();
+    const list = wsSel.value === NEW ? [] : S.projects.filter((p) => p.workspaceId === wsSel.value);
+    const hit = list.find((p) => !p.isDefault && p.name === want);
+    pjSel.replaceChildren(...list.map((p) => h("option", { value: p.id, selected: p === hit }, [p.name])), h("option", { value: NEW, selected: !hit }, ["＋ new project…"]));
+    sync();
+  };
+  const sync = () => {
+    wsNew.style.display = wsSel.value === NEW ? "" : "none";
+    pjNew.style.display = pjSel.value === NEW ? "" : "none";
+    pjNew.placeholder = `name of the new project (empty = ${suggest() || "…"})`;
+  };
+  wsSel.onchange = fillProjects;
+  pjSel.onchange = sync;
+  fillProjects();
+  return {
+    rows: [
+      h("div", { class: "fr" }, [h("span", {}, ["Workspace"]), wsSel, wsNew]),
+      h("div", { class: "fr" }, [h("span", {}, ["Project"]), pjSel, pjNew]),
+      h("div", { class: "fr" }, [h("span", {}, ["Group"]), group]),
+    ],
+    /** call when what `suggest()` returns has changed */
+    refresh: () => { const keep = pjSel.value; fillProjects(); if (keep !== NEW && [...pjSel.options].some((o) => o.value === keep)) pjSel.value = keep; sync(); },
+    /** creates what is new; undefined (with a toast) when a name is missing */
+    resolve(): { wid: string; pj: Project; group: string } | undefined {
+      let wid = wsSel.value;
+      if (wid === NEW) {
+        const name = wsNew.value.trim();
+        if (!name) return void toast("name the new workspace");
+        const ex = S.workspaces.find((w) => w.name.toLowerCase() === name.toLowerCase());
+        if (ex) wid = ex.id;
+        else { const w = { id: uid("ws"), name, cols: 0 }; S.workspaces.push(w); defProject(w.id); wid = w.id; }
+      }
+      let pj = S.projects.find((p) => p.id === pjSel.value && p.workspaceId === wid);
+      if (!pj) {
+        const name = pjNew.value.trim() || suggest();
+        if (!name) return void toast("name the new project");
+        pj = S.projects.find((p) => p.workspaceId === wid && !p.isDefault && p.name === name);
+        if (!pj) (pj = { id: uid("pj"), name, workspaceId: wid, cwd: "", order: Date.now() }), S.projects.push(pj);
+      }
+      return { wid, pj, group: group.value.trim() };
+    },
+  };
+}
+
 /** Pick tmux sessions of another machine and show them as panes (ssh attach). */
 function remoteDialog(preset?: string) {
   const known = [...new Set([...(S.settings.remoteHosts ?? []), ...S.sessions.flatMap((x) => (x.remote ? [x.remote.host] : []))])];
@@ -1616,6 +1671,7 @@ function remoteDialog(preset?: string) {
   const out = h("div", { class: "rlist" }, []);
   let rows: { r: RemoteSession; on: HTMLInputElement }[] = [];
   let listed = "";
+  const place = placePicker(() => (listed || hostIn.value.trim()).replace(/^.*@/, ""));
   const have = (hn: string, r: RemoteSession) => S.sessions.some((x) => x.remote && x.remote.host === hn && x.remote.tmux === r.tmux && (x.remote.socket || "") === (r.socket || ""));
   const load = async () => {
     const hn = hostIn.value.trim();
@@ -1625,6 +1681,7 @@ function remoteDialog(preset?: string) {
     const b = await invoke<RemoteBox>("remote_list", { host: hn }).catch((e) => ({ host: hn, sessions: [], error: String(e) } as RemoteBox));
     if (hostIn.value.trim() !== hn) return;
     listed = hn;
+    place.refresh();
     if (b.error) return out.replaceChildren(h("p", { class: "err" }, [`${hn}: ${b.error}`]), h("p", { class: "hint" }, ["Listing needs key-based login: `ssh ", hn, "` must work in a terminal without a password prompt."]));
     if (!b.sessions.length) return out.replaceChildren(h("p", {}, [`${hn}: no tmux sessions.`]));
     rows = b.sessions.map((r) => ({ r, on: h("input", { type: "checkbox", disabled: have(hn, r) }) as HTMLInputElement }));
@@ -1641,16 +1698,18 @@ function remoteDialog(preset?: string) {
     h("div", { class: "fr" }, [hostIn, h("button", { onclick: () => void load() }, ["List sessions"])]),
     chips,
     out,
+    h("h4", {}, ["Add the ticked sessions to"]),
+    ...place.rows,
   ], () => {
     const picked = rows.filter((x) => x.on.checked);
     if (!picked.length) return toast("tick at least one session (press List sessions first)"), false;
-    const wid = S.activeWorkspace || S.workspaces[0].id;
-    let pj = S.projects.find((p) => p.workspaceId === wid && p.name === listed && !p.isDefault);
-    if (!pj) (pj = { id: uid("pj"), name: listed, workspaceId: wid, cwd: "", order: Date.now() }), S.projects.push(pj);
+    const at = place.resolve();
+    if (!at) return false;
+    const { wid, pj } = at;
     const short = listed.replace(/^.*@/, "");
     let first: Session | undefined;
     picked.forEach(({ r }, i) => {
-      const s: Session = { id: uid("s"), name: `${r.name || r.tmux} @${short}`, profile: "attach", workspaceId: wid, projectId: pj!.id, group: "", cwd: "", args: [],
+      const s: Session = { id: uid("s"), name: `${r.name || r.tmux} @${short}`, profile: "attach", workspaceId: wid, projectId: pj.id, group: at.group, cwd: "", args: [],
         remote: { host: listed, socket: r.socket || undefined, tmux: r.tmux }, autostart: true, rooms: [], order: Date.now() + i };
       S.sessions.push(s);
       const hh = host(s)!;

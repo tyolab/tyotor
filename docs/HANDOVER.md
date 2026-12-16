@@ -291,6 +291,12 @@ windows does NOT end Tyotor while project windows are open on other desktops, so
 again" kept the old build running. Tested on Xvfb: version text, marker after replacing the binary, CLI
 restart (new pid, tmux session kept) and quit. Not clicked in the test: the marker / palette dialog.
 
+**Placement picker (2026-12-16).** `placePicker()` in main.ts: Workspace / Project dropdowns (each with
+"＋ new …" + a name field) and an optional Group, used by the Remote box dialog (project defaults to the
+host name). Reuse it for other "add to the deck" dialogs (Import running agents still has a per-row
+workspace text field; conversation search and background jobs place by folder). Tested on Xvfb: existing
+workspace + suggested project, and new workspace + new project + group.
+
 ### P5: Housekeeping
 - **macOS (first port, 2026-12-16, built and installed on devmac, Intel, macOS 26):** build ON the Mac with
   `npx tauri build --bundles app` → `src-tauri/target/release/bundle/macos/Tyotor.app` (copied to
