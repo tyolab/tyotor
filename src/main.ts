@@ -154,7 +154,7 @@ function reachFlush() {
 }
 
 /** Merge another window's state into ours, keeping object identity (closures hold refs). */
-function applyRemote(r: AppState) {
+function applyRemote(r: AppState, from?: string) {
   const merge = <T extends { id: string }>(cur: T[], next: T[]): T[] =>
     next.map((n) => {
       const o = cur.find((c) => c.id === n.id);
@@ -167,7 +167,10 @@ function applyRemote(r: AppState) {
   S.sessions = merge(S.sessions, r.sessions);
   const { toolbarX, toolbarY } = S.ui;
   Object.assign(S, { profiles: r.profiles, toolbar: r.toolbar, settings: r.settings, windows: r.windows, ui: { ...r.ui, toolbarX, toolbarY } });
-  if (VIEW.kind === "main") S.activeWorkspace = r.activeWorkspace;
+  // The active tab belongs to the main window: it never takes another window's idea of it
+  // (that made the main window jump to its first tab whenever another window saved), and
+  // the other windows only mirror it so that what they save to disk stays the main one's.
+  if (VIEW.kind !== "main" && from === "main") S.activeWorkspace = r.activeWorkspace;
   releaseForeign();
   renderAll();
   adoptMine();
@@ -422,7 +425,7 @@ function bringAgents(list: Session[], wid: string) {
 }
 
 listen<{ from: string; state: AppState }>("state-sync", (ev) => {
-  if (ev.payload.from !== LABEL) applyRemote(ev.payload.state);
+  if (ev.payload.from !== LABEL) applyRemote(ev.payload.state, ev.payload.from);
 });
 listen<{ label: string }>("focus-window", async (ev) => {
   if (ev.payload.label === LABEL) await ME.unminimize(), await ME.show(), await ME.setFocus();
