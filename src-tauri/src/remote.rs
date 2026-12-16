@@ -185,8 +185,9 @@ pub fn attach_args(r: &Remote) -> Result<Vec<String>, String> {
         None => String::new(),
     };
     // TERM travels with ssh -t; unset TMUX in case the login shell sits in tmux itself
-    // a Mac's non-login ssh shell has no Homebrew on PATH
-    let line = format!("PATH=\"$PATH:/usr/local/bin:/opt/homebrew/bin\" exec env -u TMUX tmux{sock} attach-session -t {}", crate::pty::sh_quote(&format!("={}", r.tmux)));
+    // a Mac's non-login ssh shell has no Homebrew on PATH; the target is always quoted because an
+    // unquoted word starting with "=" is a command lookup in zsh ("zsh: Reach_Mac not found")
+    let line = format!("PATH=\"$PATH:/usr/local/bin:/opt/homebrew/bin\" exec env -u TMUX tmux{sock} attach-session -t {}", format!("'={}'", r.tmux.replace('\'', "'\\''")));
     Ok(["-t", "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=30", "-o", "ServerAliveCountMax=3", "--", &r.host, &line].iter().map(|s| s.to_string()).collect())
 }
 
@@ -232,6 +233,8 @@ mod tests {
         let a = attach_args(&r).unwrap();
         assert_eq!(a[a.len() - 2], "oldnuc");
         assert_eq!(a[a.len() - 1], "PATH=\"$PATH:/usr/local/bin:/opt/homebrew/bin\" exec env -u TMUX tmux -L tyotor attach-session -t '=it'\\''s'");
+        let plain = attach_args(&Remote { host: "devmac".into(), socket: None, tmux: "Reach_Mac".into() }).unwrap();
+        assert!(plain[plain.len() - 1].ends_with("attach-session -t '=Reach_Mac'"));
         assert!(attach_args(&Remote { host: "-x".into(), socket: None, tmux: "a".into() }).is_err());
         assert!(attach_args(&Remote { host: "h".into(), socket: Some("a b".into()), tmux: "a".into() }).is_err());
     }
