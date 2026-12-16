@@ -298,7 +298,24 @@ fn launch_request() -> serde_json::Value {
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
+/// An app started from Finder / the Dock gets a minimal PATH (no Homebrew): tmux would not be found.
+#[cfg(target_os = "macos")]
+fn fix_path() {
+    let cur = std::env::var("PATH").unwrap_or_default();
+    let mut parts: Vec<String> = cur.split(':').filter(|s| !s.is_empty()).map(String::from).collect();
+    let home = dirs::home_dir().unwrap_or_default();
+    for extra in ["/opt/homebrew/bin".to_string(), "/usr/local/bin".to_string(), home.join(".local/bin").display().to_string()] {
+        if !parts.contains(&extra) && std::path::Path::new(&extra).is_dir() {
+            parts.push(extra);
+        }
+    }
+    std::env::set_var("PATH", parts.join(":"));
+}
+#[cfg(not(target_os = "macos"))]
+fn fix_path() {}
+
 pub fn run() {
+    fix_path();
     if cli() {
         return;
     }

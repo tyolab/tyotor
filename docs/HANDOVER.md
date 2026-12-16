@@ -282,6 +282,17 @@ Also fixed: a stray `]` after the prompt of bash shell panes under tmux (the OSC
 the tmux passthrough copy, whose trailing ESC-backslash broke PS1's closing `\]`).
 
 ### P5: Housekeeping
+- **macOS (first port, 2026-12-16, built and installed on devmac, Intel, macOS 26):** build ON the Mac with
+  `npx tauri build --bundles app` → `src-tauri/target/release/bundle/macos/Tyotor.app` (copied to
+  `/Applications`, CLI symlink `~/.local/bin/tyotor`). State lives in `~/Library/Application Support/tyotor/`.
+  Done: `.app` bundle target + `icons/icon.icns`; `fix_path()` adds Homebrew folders to PATH (an app started
+  from Finder would not find tmux); `discover.rs` has a macOS process table from one `ps` per snapshot
+  (parents, command lines, memory) and a real `pid_alive` (`kill(pid, 0)`), so Claude agents get status,
+  meters and "live elsewhere" detection. Tested over ssh only: CLI, `scan`, `search`, `restore` with an
+  isolated state + tmux socket. **Not verified: the window itself** (never opened), notifications, clipboard
+  image paste, quick terminal, desktops. Still Linux only: process environment / working directory / open
+  files (Codex session ids, "Import running agents", adopting panes by `TYOTOR_SESSION`), xdotool desktops,
+  xclip image paste. The app is unsigned (built locally, so no Gatekeeper quarantine).
 - `@xterm/addon-clipboard` is not needed: OSC 52 is handled manually.
 - macOS: `/proc` and xdotool-only code paths (discover.rs, extras.rs desktops) need `sysinfo`/AppleScript.
 - `csp: null` in `tauri.conf.json`: tighten before a public release.

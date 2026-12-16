@@ -18,7 +18,39 @@ fn home() -> PathBuf {
     dirs::home_dir().unwrap_or_default()
 }
 
-// ---------- process table (Linux /proc; macOS TODO via sysinfo) ----------
+// ---------- process table (Linux /proc; macOS: one `ps` per snapshot) ----------
+//
+// macOS has no /proc. One `ps -axo pid=,ppid=,rss=,command=` per snapshot fills the parent
+// map and a cache of command lines and memory, which is enough for Claude agents (their pid
+// files carry id and status). Not available on macOS: a process's environment, working
+// directory and open files, so Codex session ids and "import running agents" are Linux only.
+
+#[cfg(not(target_os = "linux"))]
+#[derive(Default)]
+struct PsCache {
+    cmd: HashMap<u32, Vec<String>>,
+    rss: HashMap<u32, u64>,
+    filled: bool,
+}
+#[cfg(not(target_os = "linux"))]
+static PS: std::sync::LazyLock<std::sync::Mutex<PsCache>> = std::sync::LazyLock::new(Default::default);
+
+#[cfg(not(target_os = "linux"))]
+fn ps_snapshot() -> HashMap<u32, u32> {
+    let mut ppid = HashMap::new();
+    let mut c = PsCache { filled: true, ..Default::default() };
+    if let Ok(o) = std::process::Command::new("ps").args(["-axo", "pid=,ppid=,rss=,command="]).output() {
+        for l in String::from_utf8_lossy(&o.stdout).lines() {
+            let mut it = l.split_whitespace();
+            let (Some(pid), Some(pp), Some(rss)) = (it.next().and_then(|x| x.parse::<u32>().ok()), it.next().and_then(|x| x.parse::<u32>().ok()), it.next().and_then(|x| x.parse::<u64>().ok())) else { continue };
+            ppid.insert(pid, pp);
+            c.rss.insert(pid, rss);
+            c.cmd.insert(pid, it.map(String::from).collect());
+        }
+    }
+    *PS.lock().unwrap() = c;
+    ppid
+}
 
 #[derive(Default)]
 pub struct ProcTable {
@@ -27,6 +59,9 @@ pub struct ProcTable {
 
 impl ProcTable {
     pub fn snapshot() -> Self {
+        #[cfg(not(target_os = "linux"))]
+        let ppid = ps_snapshot();
+        #[cfg(target_os = "linux")]
         let mut ppid = HashMap::new();
         #[cfg(target_os = "linux")]
         if let Ok(rd) = fs::read_dir("/proc") {
@@ -76,11 +111,23 @@ pub fn pid_alive(pid: u32) -> bool {
     }
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = pid;
-        true
+        extern "C" {
+            fn kill(pid: i32, sig: i32) -> i32;
+        }
+        // signal 0 = existence check; EPERM (1) = it exists but belongs to someone else
+        pid != 0 && (unsafe { kill(pid as i32, 0) } == 0 || std::io::Error::last_os_error().raw_os_error() == Some(1))
     }
 }
 
+#[cfg(not(target_os = "linux"))]
+pub fn proc_cmdline(pid: u32) -> Vec<String> {
+    if !PS.lock().unwrap().filled {
+        ps_snapshot();
+    }
+    PS.lock().unwrap().cmd.get(&pid).cloned().unwrap_or_default()
+}
+
+#[cfg(target_os = "linux")]
 pub fn proc_cmdline(pid: u32) -> Vec<String> {
     fs::read(format!("/proc/{pid}/cmdline"))
         .map(|raw| {
@@ -246,6 +293,13 @@ pub struct LiveAgent {
 }
 
 /// RSS of a process tree via /proc/<pid>/statm (cheap: one small read per process).
+#[cfg(not(target_os = "linux"))]
+pub fn tree_rss_kb(root: u32, procs: &ProcTable) -> u64 {
+    let c = PS.lock().unwrap();
+    procs.tree(root).into_iter().filter_map(|p| c.rss.get(&p)).sum()
+}
+
+#[cfg(target_os = "linux")]
 pub fn tree_rss_kb(root: u32, procs: &ProcTable) -> u64 {
     procs
         .tree(root)
