@@ -291,7 +291,12 @@ pub fn scan_kinds(dir: &str, project: &str, since_days: u64, min_prompts: usize,
 
     // handles: candidates = box handles that look like this project, or are @-addressed
     let (bx, rooms) = parley::box_rooms_blocking();
-    let bx = bx.unwrap_or_else(|| "work3".into());
+    // no Parley on this machine: its own name, never another box's
+    let bx = bx.unwrap_or_else(|| {
+        let h = std::process::Command::new("hostname").output().ok().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_lowercase()).unwrap_or_default();
+        let h = h.split('.').next().unwrap_or("").to_string();
+        if h.is_empty() { "box".into() } else { h }
+    });
     const GENERIC: &[&str] = &["tyo", "com", "net", "org", "www", "web", "app", "api", "the", "projects", "src"];
     let full = slug(project);
     let mut tokens: Vec<String> = full.split('-').filter(|t| t.len() >= 3 && !GENERIC.contains(t)).map(String::from).collect();
