@@ -445,6 +445,7 @@ pub fn run() {
             }
             // the supervisor console session, so remote access is always one `tyotor remote` away
             let st = headless::load();
+            remote::install_bundled(st["settings"]["reachTransport"] != serde_json::json!(false));
             if st["settings"]["backend"].as_str().unwrap_or("tmux") == "tmux" {
                 let set = headless::settings(&st);
                 headless::ensure_supervisor(&set);
@@ -486,6 +487,7 @@ pub fn run() {
             app_quit,
             remote::remote_hosts,
             remote::remote_list,
+            remote::remote_transports,
             worktree::git_info,
             worktree::worktree_add,
             worktree::worktree_status,

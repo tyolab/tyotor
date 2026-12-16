@@ -1,0 +1,50 @@
+#!/bin/sh
+# Tyotor transport plugin: TYO Reach Sessions.
+#
+# A transport is any executable in <tyotor config dir>/transports/. Tyotor calls it with:
+#   <plugin> list [host]             print one line per session, tab separated:
+#                                      host <TAB> session <TAB> attached (0/1) <TAB> label
+#                                    exit non-zero with a message on stderr when it cannot list
+#   <plugin> attach <host> <session> run in the pane's terminal until the user detaches
+# The file name is the transport's id. This one is installed by Tyotor when missing; edit it
+# freely (it is not overwritten), or delete it and set "reachTransport": false in settings.
+#
+# Needs the Reach desktop app signed in on this machine (tray), and "Host sessions on this
+# PC" (or `reach host`) on the machines you want to see.
+REACH=${TYOTOR_REACH:-}
+if [ -z "$REACH" ]; then
+  for c in reach tyoreach /usr/bin/tyoreach /Applications/TYOReach.app/Contents/MacOS/tyoreach; do
+    if command -v "$c" >/dev/null 2>&1; then REACH=$c; break; fi
+  done
+fi
+[ -n "$REACH" ] || { echo "the Reach app is not installed on this machine" >&2; exit 3; }
+
+case "$1" in
+  list)
+    out=$("$REACH" sessions 2>&1) || { echo "$out" | tail -1 >&2; exit 1; }
+    # "name (sessions)  (id…)" starts a host; indented lines are its sessions; the block
+    # under "This machine:" is our own host and is skipped.
+    printf '%s\n' "$out" | awk -v want="$2" '
+      /^This machine/ { host = ""; next }
+      /^[^ \t]/ {
+        host = ""
+        if ($0 ~ /\(sessions\)/) { host = $0; sub(/[ \t]*\(sessions\).*$/, "", host) }
+        next
+      }
+      /^[ \t]+[^ \t]/ && host != "" {
+        if (want != "" && tolower(host) != tolower(want)) next
+        line = $0; sub(/^[ \t]+/, "", line)
+        att = (line ~ /\[[0-9]+ attached\]/) ? 1 : 0
+        sub(/[ \t]*\[[0-9]+ attached\].*$/, "", line); sub(/[ \t]+$/, "", line)
+        label = line; sub(/^tyotor\./, "", label)
+        printf "%s\t%s\t%d\t%s\n", host, line, att, label
+        n++
+      }
+      END { if (!n && want == "") exit 0 }'
+    ;;
+  attach)
+    [ -n "$2" ] && [ -n "$3" ] || { echo "usage: reach attach <host> <session>" >&2; exit 2; }
+    exec "$REACH" connect "$2" "$3"
+    ;;
+  *) echo "usage: $0 list [host] | attach <host> <session>" >&2; exit 2 ;;
+esac

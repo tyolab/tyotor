@@ -97,7 +97,7 @@ export interface Session {
   /** the agent works in its own git worktree (folder = cwd) on its own branch */
   worktree?: { repo: string; path: string; branch: string; base: string };
   /** a tmux session on another box, shown over ssh (profile "attach"; nothing of it runs here) */
-  remote?: { host: string; socket?: string; tmux: string };
+  remote?: { host: string; socket?: string; tmux: string; /** transport plugin id; none = ssh */ via?: string };
   /** conversation this agent was forked from (used until it has a transcript of its own) */
   forkOf?: string;
   autostart: boolean;
@@ -321,5 +321,5 @@ export interface RoomsSnapshot {
   batched: boolean;
 }
 
-export interface RemoteSession { socket?: string; tmux: string; attached: boolean; cwd: string; command: string; name?: string; agent?: string }
+export interface RemoteSession { socket?: string; tmux: string; attached: boolean; cwd: string; command: string; name?: string; agent?: string; host?: string }
 export interface RemoteBox { host: string; sessions: RemoteSession[]; error?: string }

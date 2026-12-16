@@ -478,8 +478,9 @@ pub fn pty_spawn(
     let identity = if req.remote.is_some() { None } else { identify(&req, &settings, &mut p) };
     let mut cmd;
     if let Some(r) = &req.remote {
-        cmd = CommandBuilder::new(crate::remote::ssh_bin());
-        cmd.args(crate::remote::attach_args(r)?);
+        let (prog, args) = crate::remote::attach_cmd(r)?;
+        cmd = CommandBuilder::new(prog);
+        cmd.args(args);
     } else if let Some(t) = &p.tmux_name {
         if p.mode != "reattach" && p.mode != "attach" {
             tmux_create(&p, &settings, &req.id, req.cols, req.rows)?;

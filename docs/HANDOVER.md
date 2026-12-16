@@ -168,6 +168,23 @@ name is the unique key; activity-only ordering is fine).
 Later: the JSON API for a native Reach view (sketch already posted in the room; mission control has
 the data).
 
+### Transport plugins for remote panes (Reach first): BUILT 2026-12-16
+Remote panes can go through a *transport plugin* instead of ssh. A plugin is any executable in
+`<config dir>/transports/` (next to state.json); its file name is the id stored as `remote.via`.
+Protocol: `<plugin> list [host]` prints `host<TAB>session<TAB>attached(0/1)<TAB>label` lines;
+`<plugin> attach <host> <session>` runs in the pane. Code: `remote.rs` (`list_via`, `attach_cmd`,
+`install_bundled`), dialog: "via" dropdown in `remoteDialog`. CLI: `tyotor boxes --via reach [host]`.
+The Reach adapter is `plugins/transports/reach` (sh + awk over `reach sessions`, attach =
+`reach connect <host> <session>`); it is written to the transports folder at GUI start when
+missing and never overwritten (`settings.reachTransport: false` stops that). `TYOTOR_REACH`
+replaces the reach binary (tests).
+Reach facts found on work3 (tyoreach 2.6.37): the tray config has `sessions_host` and
+`session_tmux_sockets: ["tyotor"]`; sessions of the Tyotor socket are published as
+`tyotor.<tmux name>`. `reach sessions` skips the own machine. Detach key in a pane: Ctrl-].
+Tested in the Xvfb GUI with a stand-in `reach` (list, add two panes, typing) and the real
+`reach sessions` on work3 (own machine only). **Not verified:** a real `reach connect` between two
+signed-in machines.
+
 ### P3: Headless scheduling: BUILT 2026-12-15
 `tyotor daemon` (`src-tauri/src/sched.rs`) runs scheduled prompts while **no GUI owns the ctl socket**.
 - It lives in its own tmux session `scheduler` on the Tyotor socket (respawn loop), created by
