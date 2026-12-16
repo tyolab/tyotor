@@ -882,13 +882,35 @@ function meter(rt?: Runtime, compact = false): HTMLElement | "" {
 }
 
 const fmtMem = (kb?: number) => (kb == null ? "" : kb > 1048576 ? `${(kb / 1048576).toFixed(1)}G` : `${Math.round(kb / 1024)}M`);
+/** Bottom status bar: what the agents are doing, their memory and cost, and the build.
+ *  Counts cover every window (other windows report through `remoteStatus`). */
 function renderMem() {
-  let tot = 0;
-  for (const rt of RT.values()) tot += rt.running ? rt.live?.rssKb ?? 0 : 0;
-  let cost = 0;
-  for (const rt of RT.values()) cost += rt.running ? rt.live?.usage?.todayCost ?? 0 : 0;
-  const el = document.getElementById("memtotal");
-  if (el) el.textContent = `agents: ${fmtMem(tot)}${cost ? ` · ≈$${cost.toFixed(0)} today` : ""}`;
+  const bar = document.getElementById("statusbar");
+  if (!bar) return;
+  let busy = 0, waiting = 0, idle = 0, mem = 0, cost = 0;
+  for (const s of S.sessions) {
+    const rt = RT.get(s.id), o = remoteStatus.get(s.id);
+    const running = rt?.running ?? o?.running ?? false;
+    if (!running) continue;
+    mem += rt?.live?.rssKb ?? o?.rssKb ?? 0;
+    cost += rt?.live?.usage?.todayCost ?? o?.cost ?? 0;
+    if (s.profile === "shell" || s.profile === "attach") continue;
+    const st = rt ? rt.status : o?.status;
+    if (rt?.waiting || o?.waiting || st === "waiting") waiting++;
+    else if (st === "busy" || st === "starting") busy++;
+    else idle++;
+  }
+  const part = (cls: string, text: string, title: string) => h("span", { class: `sb ${cls}`, title }, [text]);
+  // everything sits on the left: the floating toolbar usually rests in the bottom right corner
+  bar.replaceChildren(
+    APP?.stale ? h("button", { class: "upd", title: "A newer build is installed. Restart closes every Tyotor window and starts it; agents under tmux keep running.", onclick: () => quitApp(true) }, ["⟳ update ready: restart"]) : "",
+    part(busy ? "busy on" : "busy", `● ${busy} busy`, "agents working right now"),
+    part(waiting ? "waiting on" : "waiting", `● ${waiting} waiting`, "agents showing a question or permission prompt"),
+    part("idle", `● ${idle} idle`, "agents at their prompt"),
+    part("", `memory ${fmtMem(mem) || "0M"}`, "resident memory of all running agents"),
+    cost ? part("", `≈$${cost.toFixed(0)} today`, "API-price estimate for today, all running agents") : "",
+    APP ? part("ver", `Tyotor ${APP.version} · ${APP.build}`, 'version · commit ("+" = built with uncommitted changes) · build time') : "",
+  );
 }
 
 listen<{ id: string; code?: number }>("pty-exit", (ev) => {
@@ -1503,7 +1525,7 @@ listen<{ from: string; items: Record<string, Shared> }>("status-share", (ev) => 
     if (!old || old.status !== v.status) changed = true;
     remoteStatus.set(id, v);
   }
-  if (changed) renderSidebar();
+  if (changed) renderSidebar(), renderMem();
   if (boardOpen) renderBoard();
 });
 
@@ -2175,9 +2197,7 @@ function renderSidebar() {
   renderTabs();
   sidebar.replaceChildren(
     h("div", { class: "brand" }, ["Tyotor ",
-      APP ? h("span", { class: "ver", title: `version ${APP.version}\nbuild ${APP.build}\n(commit, "+" = with uncommitted changes, build time)` }, [`v${APP.version} · ${APP.build.split(" ")[0]}`]) : "",
-      APP?.stale ? h("button", { class: "upd", title: "A newer build is installed. Restart closes every Tyotor window and starts it; agents under tmux keep running.", onclick: () => quitApp(true) }, ["⟳ update ready"]) : "",
-      " ", h("span", { id: "memtotal", class: "mem", title: "resident memory of all running agents" })]),
+      APP ? h("span", { class: "ver", title: `version ${APP.version}\nbuild ${APP.build}` }, [`v${APP.version} · ${APP.build.split(" ")[0]}`]) : ""]),
     h("div", { class: "actions" }, [
       h("button", { onclick: () => editSession() }, ["+ Agent"]),
       h("button", { onclick: () => (emit("restore-all"), restoreAll()), title: "Start every autostart session (all windows)" }, ["⟳ Restore all"]),

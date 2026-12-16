@@ -297,6 +297,13 @@ host name). Reuse it for other "add to the deck" dialogs (Import running agents 
 workspace text field; conversation search and background jobs place by folder). Tested on Xvfb: existing
 workspace + suggested project, and new workspace + new project + group.
 
+**Status bar (2026-12-16).** `<footer id="statusbar">` (22 px, `renderMem()` in main.ts): busy / waiting /
+idle agent counts over every window, total memory, today's cost, full build string and the "update
+ready: restart" button. The brand line now holds only `Tyotor v… · commit` on one line (it used to wrap
+and push the sidebar down when the memory / cost text changed). Items sit on the left because the
+floating toolbar usually rests bottom right. Hidden in the quick terminal. Tested on Xvfb with a shell
+only (counts with real agents not seen).
+
 ### P5: Housekeeping
 - **macOS (first port, 2026-12-16, built and installed on devmac, Intel, macOS 26):** build ON the Mac with
   `npx tauri build --bundles app` → `src-tauri/target/release/bundle/macos/Tyotor.app` (copied to

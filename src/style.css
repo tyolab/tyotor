@@ -11,14 +11,21 @@ button:hover { border-color: var(--accent); }
 button.primary { background: var(--accent); color: #062018; border-color: var(--accent); font-weight: 600; }
 .mono { font-family: "JetBrains Mono", monospace; font-size: 12px; }
 
-#app { display: grid; grid-template-columns: 250px 1fr; height: 100vh; }
+#app { display: grid; grid-template-columns: 250px 1fr; height: calc(100vh - 22px); }
+#statusbar { height: 22px; box-sizing: border-box; display: flex; align-items: center; gap: 14px; padding: 0 10px; font-size: 11px; color: var(--dim); background: var(--panel); border-top: 1px solid var(--line); white-space: nowrap; overflow: hidden; user-select: none; }
+#statusbar .sp { flex: 1; }
+#statusbar .sb.busy.on { color: var(--busy); }
+#statusbar .sb.waiting.on { color: var(--bad); font-weight: 600; }
+#statusbar .upd { font-size: 10px; padding: 0 8px; height: 17px; line-height: 15px; color: var(--accent); border-color: var(--accent); }
+body.quick #statusbar { display: none; }
+body.quick #app { height: 100vh; }
 /* hidden sidebar: the stage must take the whole width (a 0px first column would swallow it) */
 body.no-sidebar #app { grid-template-columns: 1fr; }
 body.no-sidebar #sidebar { display: none; }
 
 /* sidebar */
 #sidebar { background: var(--panel); border-right: 1px solid var(--line); overflow-y: auto; padding: 8px; user-select: none; }
-.brand { font-weight: 700; letter-spacing: .04em; color: var(--accent); padding: 2px 4px 8px; }
+.brand { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 700; letter-spacing: .04em; color: var(--accent); padding: 2px 4px 8px; }
 .actions { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 10px; }
 .ws { margin-bottom: 8px; border-radius: 6px; }
 .ws.active { background: var(--panel2); }
