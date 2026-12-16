@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 /// What this instance understands over ctl (bump when adding commands).
-pub const CAPS: &[&str] = &["open-window", "open-window-create", "add-session", "add-project", "default-last", "hibernated-add", "remove-session", "quick"];
+pub const CAPS: &[&str] = &["open-window", "open-window-create", "add-session", "add-project", "default-last", "hibernated-add", "remove-session", "quick", "quit"];
 
 pub fn sock_path() -> PathBuf {
     let base = dirs::runtime_dir().unwrap_or_else(std::env::temp_dir);
@@ -70,7 +70,12 @@ pub fn serve(app: tauri::AppHandle) {
                 let req: Value = serde_json::from_str(&line).unwrap_or(json!({}));
                 let reply = if req["cmd"] == "ping" {
                     // caps let a newer launcher detect an older running instance
-                    json!({"ok": true, "gui": true, "caps": CAPS})
+                    json!({"ok": true, "gui": true, "caps": CAPS, "build": crate::BUILD, "stale": crate::stale()})
+                } else if req["cmd"] == "quit" || req["cmd"] == "restart" {
+                    let mut w = &conn;
+                    let _ = writeln!(w, "{}", json!({"ok": true}));
+                    crate::quit(&app, req["cmd"] == "restart");
+                    continue;
                 } else {
                     let _ = app.emit("ctl", req);
                     json!({"ok": true, "queued": true})

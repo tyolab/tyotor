@@ -281,6 +281,16 @@ check-in. The remote box's own tmux status bar shows unless that box runs Tyotor
 Also fixed: a stray `]` after the prompt of bash shell panes under tmux (the OSC 133 "B" mark in PS1 used
 the tmux passthrough copy, whose trailing ESC-backslash broke PS1's closing `\]`).
 
+**Version, quit, restart (2026-12-16).** `build.rs` stamps `TYOTOR_BUILD` = `<commit>[+] <build time>`
+("+" = uncommitted changes). Shown next to the brand (`v0.1.0 · 846c24e+`), by `tyotor --version` (also
+prints the build of the running window) and in the ctl `ping` reply. The window checks once a minute
+whether the binary it started from has been replaced (dev + inode) and then shows "⟳ update ready".
+`tyotor quit` / `tyotor restart`, palette "Quit Tyotor" / "Restart Tyotor": every window closes, agents
+under tmux keep running; restart starts the binary now on disk 1.5 s later. Why: closing the visible
+windows does NOT end Tyotor while project windows are open on other desktops, so "close and start
+again" kept the old build running. Tested on Xvfb: version text, marker after replacing the binary, CLI
+restart (new pid, tmux session kept) and quit. Not clicked in the test: the marker / palette dialog.
+
 ### P5: Housekeeping
 - **macOS (first port, 2026-12-16, built and installed on devmac, Intel, macOS 26):** build ON the Mac with
   `npx tauri build --bundles app` → `src-tauri/target/release/bundle/macos/Tyotor.app` (copied to

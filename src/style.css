@@ -301,3 +301,5 @@ body.quick #toolbar { display: none; }
 .rlist .err { color: #e06c75; }
 .hostchips { flex-wrap: wrap; gap: 4px; }
 .hostchips .hostchip { font-size: 11px; padding: 1px 7px; }
+.brand .ver { font-weight: 400; font-size: 10px; letter-spacing: 0; color: var(--dim); }
+.brand .upd { font-size: 10px; padding: 0 6px; margin-left: 4px; color: var(--accent); border-color: var(--accent); }

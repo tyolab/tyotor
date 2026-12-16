@@ -17,7 +17,7 @@ use serde::Serialize;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
-use tauri::{Emitter, Manager};
+use tauri::{AppHandle, Emitter, Manager};
 
 pub fn state_path() -> PathBuf {
     if let Ok(p) = std::env::var("TYOTOR_STATE") {
@@ -242,6 +242,29 @@ pub fn cli() -> bool {
             rec::play_cli(args.get(2..).unwrap_or(&[]));
             true
         }
+        Some("--version") | Some("-V") | Some("version") => {
+            println!("tyotor {VERSION} ({BUILD})");
+            if let Ok(p) = ctl::request(serde_json::json!({"cmd": "ping"})) {
+                let b = p["build"].as_str().unwrap_or("an older build without a version");
+                println!("running window: {b}{}", if b == BUILD { "" } else { "  <- not this build; run `tyotor restart`" });
+            }
+            true
+        }
+        Some(c @ ("quit" | "restart")) => {
+            match ctl::request(serde_json::json!({"cmd": "ping"})) {
+                Err(_) => println!("Tyotor is not running"),
+                Ok(p) => {
+                    let caps: Vec<String> = serde_json::from_value(p["caps"].clone()).unwrap_or_default();
+                    if caps.iter().any(|x| x == "quit") {
+                        let _ = ctl::request(serde_json::json!({"cmd": c}));
+                        println!("asked Tyotor to {c} (agents under tmux keep running)");
+                    } else {
+                        println!("the running Tyotor is an older build without `{c}`: stop it once with  pkill -x tyotor  (agents under tmux keep running), then start it again");
+                    }
+                }
+            }
+            true
+        }
         Some("boxes") => {
             remote::boxes_cli(args.get(2..).unwrap_or(&[]));
             true
@@ -259,7 +282,7 @@ pub fn cli() -> bool {
             true
         }
         Some("--help") | Some("-h") => {
-            println!("tyotor                   launch the GUI\ntyotor --quick           show / hide the drop-down quick terminal (bind it to a global hotkey in your desktop's keyboard settings)\ntyotor restore           start every autostart agent under tmux (no GUI; e.g. at login)\ntyotor daemon            run scheduled prompts while no window is open (started for you in the `scheduler` tmux session)\ntyotor remote            open the supervisor console (use over ssh / Reach)\ntyotor console           the console itself (numbered menu)\ntyotor add --project P --name N --sid ID [--handle H] [--cwd D] [--group G] [--rooms a,b] [--args '...'] [--start]\n                         put an existing agent conversation on the deck (resumes it with --start)\ntyotor scan --all [--hibernate] [--apply]   every conversation on this machine (unmatched → Default workspace)\ntyotor scan --dir D --project P [--since 14d] [--rooms a,b] [--args '…'] [--apply]\n                         find agent conversations under D, name them, infer handles, add to P\ntyotor remove --sid ID | --name N    take an entry off the deck (no process stopped, conversation kept)\ntyotor search <text> [--since 30d] [--dir D] [--tools] [--regex] [--json]\n                         full-text search over every conversation on this machine\ntyotor boxes <host>…     tmux sessions / Tyotor agents on other machines (what 'Remote box… (ssh)' lists)\ntyotor play [agent|file] [--speed 2] [--list]   replay a recorded session (agents with ⏺ Record on)\ntyotor peek <name|sid>   what a conversation is about (title, first/last prompts)\ntyotor notify [msg]      from an agent hook: flag this pane + desktop notification\ntyotor list           print workspace/group/name/session table\ntyotor attach <name>  attach to an agent's tmux session (ssh-friendly)\ntyotor import         print running agent sessions (JSON)\n\nstate: {}", state_path().display());
+            println!("tyotor                   launch the GUI\ntyotor --quick           show / hide the drop-down quick terminal (bind it to a global hotkey in your desktop's keyboard settings)\ntyotor --version         this build, and the build of the running window\ntyotor quit | restart    close every window of the running Tyotor (agents under tmux keep running) / and start the build on disk\ntyotor restore           start every autostart agent under tmux (no GUI; e.g. at login)\ntyotor daemon            run scheduled prompts while no window is open (started for you in the `scheduler` tmux session)\ntyotor remote            open the supervisor console (use over ssh / Reach)\ntyotor console           the console itself (numbered menu)\ntyotor add --project P --name N --sid ID [--handle H] [--cwd D] [--group G] [--rooms a,b] [--args '...'] [--start]\n                         put an existing agent conversation on the deck (resumes it with --start)\ntyotor scan --all [--hibernate] [--apply]   every conversation on this machine (unmatched → Default workspace)\ntyotor scan --dir D --project P [--since 14d] [--rooms a,b] [--args '…'] [--apply]\n                         find agent conversations under D, name them, infer handles, add to P\ntyotor remove --sid ID | --name N    take an entry off the deck (no process stopped, conversation kept)\ntyotor search <text> [--since 30d] [--dir D] [--tools] [--regex] [--json]\n                         full-text search over every conversation on this machine\ntyotor boxes <host>…     tmux sessions / Tyotor agents on other machines (what 'Remote box… (ssh)' lists)\ntyotor play [agent|file] [--speed 2] [--list]   replay a recorded session (agents with ⏺ Record on)\ntyotor peek <name|sid>   what a conversation is about (title, first/last prompts)\ntyotor notify [msg]      from an agent hook: flag this pane + desktop notification\ntyotor list           print workspace/group/name/session table\ntyotor attach <name>  attach to an agent's tmux session (ssh-friendly)\ntyotor import         print running agent sessions (JSON)\n\nstate: {}", state_path().display());
             true
         }
         _ => false,
@@ -318,8 +341,66 @@ fn fix_path() {
 #[cfg(not(target_os = "macos"))]
 fn fix_path() {}
 
+// ---------------------------------------------------------------- version / quit / restart
+
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+pub const BUILD: &str = env!("TYOTOR_BUILD");
+
+#[cfg(unix)]
+fn file_id(p: &std::path::Path) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata(p).ok().map(|m| (m.dev(), m.ino()))
+}
+#[cfg(not(unix))]
+fn file_id(p: &std::path::Path) -> Option<(u64, u64)> {
+    std::fs::metadata(p).ok().map(|m| (m.len(), 0))
+}
+
+/// The binary this process was started from, and what file that was at the time.
+static STARTED_FROM: std::sync::OnceLock<(std::path::PathBuf, Option<(u64, u64)>)> = std::sync::OnceLock::new();
+
+fn started_from() -> &'static (std::path::PathBuf, Option<(u64, u64)>) {
+    STARTED_FROM.get_or_init(|| {
+        let p = std::env::current_exe().unwrap_or_default();
+        let id = file_id(&p);
+        (p, id)
+    })
+}
+
+/// A newer build has replaced the binary on disk since this process started.
+pub fn stale() -> bool {
+    let (p, id) = started_from();
+    id.is_some() && file_id(p) != *id
+}
+
+#[tauri::command]
+fn app_info() -> serde_json::Value {
+    serde_json::json!({ "version": VERSION, "build": BUILD, "stale": stale() })
+}
+
+/// Leave (agents under tmux keep running). With `restart`, the binary now on disk starts
+/// a moment later, once this instance has released the control socket.
+pub fn quit(app: &AppHandle, restart: bool) {
+    if restart {
+        let exe = started_from().0.display().to_string();
+        let _ = std::process::Command::new("sh")
+            .args(["-c", "sleep 1.5; exec \"$0\"", &exe])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn();
+    }
+    app.exit(0);
+}
+
+#[tauri::command]
+fn app_quit(app: AppHandle, restart: bool) {
+    quit(&app, restart);
+}
+
 pub fn run() {
     fix_path();
+    started_from();
     if cli() {
         return;
     }
@@ -401,6 +482,8 @@ pub fn run() {
             extras::session_peek,
             search::search_conversations,
             rec::record_set,
+            app_info,
+            app_quit,
             remote::remote_hosts,
             remote::remote_list,
             worktree::git_info,

@@ -1064,6 +1064,8 @@ function paletteItems(): PItem[] {
   act("Import running agents…", "", importDialog);
   act("New team from template…", "a project with its agents, jobs, rooms and schedules", () => newTeamDialog());
   act("Settings…", "", settingsDialog);
+  act("Restart Tyotor", "close every window and start the installed build (agents keep running in tmux)", () => quitApp(true));
+  act("Quit Tyotor", "close every window (agents keep running in tmux)", () => quitApp(false));
   act("Remote box… (ssh)", "show tmux sessions / Tyotor agents of another machine as panes", () => remoteDialog());
   act("⚡ Output triggers…", "regex on agent output → highlight / notify / Parley", triggersDialog);
   act("New workspace…", "Ctrl+Shift+T", addWorkspace);
@@ -2088,11 +2090,35 @@ function projectHere(p: Project): boolean {
   return !poppedP && !wins.some((x) => x.kind === "workspace" && x.target === p.workspaceId);
 }
 
+/** this build, and whether a newer one has been installed since the window started */
+let APP: { version: string; build: string; stale: boolean } | undefined;
+const refreshApp = () => invoke<typeof APP>("app_info").then((a) => {
+  const changed = !APP || APP.stale !== a!.stale;
+  APP = a;
+  if (changed) renderSidebar();
+}).catch(() => {});
+refreshApp();
+setInterval(refreshApp, 60000);
+
+/** Leave Tyotor (every window). Agents under tmux keep running and come back on the next start. */
+function quitApp(restart: boolean) {
+  const direct = S.sessions.filter((x) => RT.get(x.id)?.running && !x.remote && !x.tmuxName);
+  const warn = direct.length ? `\n\n${direct.length} pane(s) run without tmux and will STOP: ${direct.slice(0, 5).map((x) => x.name).join(", ")}` : "";
+  modal(restart ? "Restart Tyotor" : "Quit Tyotor", [h("p", {}, [`${restart ? "Close every Tyotor window and start it again" : "Close every Tyotor window"}. Agents under tmux keep running.${warn}`])], () => {
+    saveNow();
+    setTimeout(() => invoke("app_quit", { restart }), 300);
+    return true;
+  }, restart ? "Restart" : "Quit");
+}
+
 function renderSidebar() {
   if (dragType) return void (renderHeld = true);
   renderTabs();
   sidebar.replaceChildren(
-    h("div", { class: "brand" }, ["Tyotor ", h("span", { id: "memtotal", class: "mem", title: "resident memory of all running agents" })]),
+    h("div", { class: "brand" }, ["Tyotor ",
+      APP ? h("span", { class: "ver", title: `version ${APP.version}\nbuild ${APP.build}\n(commit, "+" = with uncommitted changes, build time)` }, [`v${APP.version} · ${APP.build.split(" ")[0]}`]) : "",
+      APP?.stale ? h("button", { class: "upd", title: "A newer build is installed. Restart closes every Tyotor window and starts it; agents under tmux keep running.", onclick: () => quitApp(true) }, ["⟳ update ready"]) : "",
+      " ", h("span", { id: "memtotal", class: "mem", title: "resident memory of all running agents" })]),
     h("div", { class: "actions" }, [
       h("button", { onclick: () => editSession() }, ["+ Agent"]),
       h("button", { onclick: () => (emit("restore-all"), restoreAll()), title: "Start every autostart session (all windows)" }, ["⟳ Restore all"]),
