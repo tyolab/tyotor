@@ -311,9 +311,13 @@ async function handleOpenWindow(r: OpenReq, firstLaunch: boolean) {
     if (!p) {
       // new project: its own workspace, directory found on disk (e.g. /data/…/tyoman)
       const cwd = (await invoke<string | null>("find_project_dir", { name: r.project })) || "";
-      const w: Workspace = { id: uid("ws"), name: r.project, cols: 0 };
-      S.workspaces.push(w);
-      defProject(w.id);
+      // --workspace given: the project goes there (made if new); else its own workspace
+      let w = r.workspace ? find(S.workspaces, r.workspace) : undefined;
+      if (!w) {
+        w = { id: uid("ws"), name: r.workspace || r.project, cols: 0 };
+        S.workspaces.push(w);
+        defProject(w.id);
+      }
       p = { id: uid("pj"), name: r.project, workspaceId: w.id, cwd, profile: "claude", order: Date.now() };
       S.projects.push(p);
       invoke("desktop_notify", { title: "Tyotor", body: `New project "${r.project}"${cwd ? " in " + cwd : ""}. Add agents with + Agent.` });
@@ -1637,11 +1641,14 @@ function placePicker(suggest: () => string) {
   const pjSel = h("select", {}, []) as HTMLSelectElement;
   const pjNew = h("input", { type: "text" }) as HTMLInputElement;
   const group = h("input", { type: "text", placeholder: "optional" }) as HTMLInputElement;
-  wsSel.replaceChildren(...S.workspaces.filter((w) => !w.quick).map((w) => h("option", { value: w.id, selected: w.id === S.activeWorkspace }, [w.name])), h("option", { value: NEW }, ["＋ new workspace…"]));
+  // a project / workspace window offers itself first
+  const own = VIEW.kind === "project" ? proj(VIEW.target) : undefined;
+  const homeWs = own?.workspaceId || (VIEW.kind === "workspace" ? VIEW.target : S.activeWorkspace);
+  wsSel.replaceChildren(...S.workspaces.filter((w) => !w.quick).map((w) => h("option", { value: w.id, selected: w.id === homeWs }, [w.name])), h("option", { value: NEW }, ["＋ new workspace…"]));
   const fillProjects = () => {
     const want = suggest();
     const list = wsSel.value === NEW ? [] : S.projects.filter((p) => p.workspaceId === wsSel.value);
-    const hit = list.find((p) => !p.isDefault && p.name === want);
+    const hit = list.find((p) => p.id === own?.id) || list.find((p) => !p.isDefault && p.name === want);
     pjSel.replaceChildren(...list.map((p) => h("option", { value: p.id, selected: p === hit }, [p.name])), h("option", { value: NEW, selected: !hit }, ["＋ new project…"]));
     sync();
   };
@@ -1687,9 +1694,16 @@ function placePicker(suggest: () => string) {
 function remoteDialog(preset?: string) {
   const known = [...new Set([...(S.settings.remoteHosts ?? []), ...S.sessions.flatMap((x) => (x.remote ? [x.remote.host] : []))])];
   const hostIn = h("input", { type: "text", placeholder: "host or user@host (as in ~/.ssh/config)", value: preset ?? known[0] ?? "" }) as HTMLInputElement;
-  const chip = (x: string) => h("button", { class: "hostchip", onclick: () => ((hostIn.value = x), void load()) }, [x]);
-  const chips = h("div", { class: "fr hostchips" }, known.map(chip));
-  invoke<string[]>("remote_hosts").then((hs) => hs.filter((x) => !known.includes(x)).forEach((x) => chips.append(chip(x)))).catch(() => {});
+  // dropdown: hosts used before first, then the rest of ~/.ssh/config
+  const hostSel = h("select", { class: "hostsel", title: "hosts used before, and hosts from ~/.ssh/config" }, [
+    h("option", { value: "" }, ["saved hosts…"]),
+    ...known.map((x) => h("option", { value: x }, [x])),
+  ]) as HTMLSelectElement;
+  hostSel.onchange = () => { if (!hostSel.value) return; hostIn.value = hostSel.value; hostSel.value = ""; void load(); };
+  invoke<string[]>("remote_hosts").then((hs) => {
+    const more = hs.filter((x) => !known.includes(x));
+    if (more.length) hostSel.append(h("optgroup", { label: "~/.ssh/config" }, more.map((x) => h("option", { value: x }, [x]))));
+  }).catch(() => {});
   const out = h("div", { class: "rlist" }, []);
   let rows: { r: RemoteSession; on: HTMLInputElement }[] = [];
   let listed = "";
@@ -1717,8 +1731,7 @@ function remoteDialog(preset?: string) {
   hostIn.addEventListener("keydown", (e) => { if (e.key === "Enter") (e.preventDefault(), e.stopPropagation(), void load()); });
   modal("Remote box (ssh)", [
     h("p", { class: "hint" }, ["Shows tmux sessions of another machine as panes: view and type, like sitting in front of it. The agent keeps running there; closing the pane only disconnects. A box that runs Tyotor lists its agents by name. No status, meter, hibernate or schedules for remote panes."]),
-    h("div", { class: "fr" }, [hostIn, h("button", { onclick: () => void load() }, ["List sessions"])]),
-    chips,
+    h("div", { class: "fr" }, [hostIn, hostSel, h("button", { onclick: () => void load() }, ["List sessions"])]),
     out,
     h("h4", {}, ["Add the ticked sessions to"]),
     ...place.rows,
