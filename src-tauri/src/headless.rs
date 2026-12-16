@@ -100,13 +100,30 @@ pub fn ordered(st: &Value) -> Vec<usize> {
     idx
 }
 
+/// A deck made only from the command line (`tyotor add`, no window opened yet) has no
+/// profiles in its state: without these the agent would start as a plain shell.
+/// Mirrors src/defaults.ts.
+fn builtin_profile(id: &str) -> Option<pty::Profile> {
+    let v = match id {
+        "claude" => json!({"id": "claude", "command": "claude", "args": [],
+            "newArgs": ["--session-id", "{sid}", "-n", "{name}"], "resumeArgs": ["--resume", "{sid}", "-n", "{name}"],
+            "resumeLastArgs": ["--continue", "-n", "{name}"],
+            "forkArgs": ["--resume", "{fork}", "--fork-session", "--session-id", "{sid}", "-n", "{name}"]}),
+        "codex" => json!({"id": "codex", "command": "codex", "args": [], "newArgs": [],
+            "resumeArgs": ["resume", "{sid}"], "resumeLastArgs": ["resume", "--last"], "forkArgs": ["fork", "{fork}"]}),
+        _ => return None,
+    };
+    serde_json::from_value(v).ok()
+}
+
 fn req_for(st: &Value, s: &Value) -> pty::SpawnReq {
     let profile = st["profiles"]
         .as_array()
         .into_iter()
         .flatten()
         .find(|p| p["id"] == s["profile"])
-        .and_then(|p| serde_json::from_value::<pty::Profile>(p.clone()).ok());
+        .and_then(|p| serde_json::from_value::<pty::Profile>(p.clone()).ok())
+        .or_else(|| builtin_profile(s["profile"].as_str().unwrap_or("")));
     pty::SpawnReq {
         id: str_(s, "id"),
         kind: kind_of(s).into(),
