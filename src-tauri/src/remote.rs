@@ -92,7 +92,7 @@ fn list_script() -> String {
     let fmt = "#{session_name}\u{1f}#{session_attached}\u{1f}#{pane_current_path}\u{1f}#{pane_current_command}\u{1f}#{@tyotor_name}\u{1f}#{@tyotor_agent}";
     let q = crate::pty::sh_quote(fmt);
     format!(
-        "command -v tmux >/dev/null 2>&1 || {{ echo TYT-NOTMUX; exit 0; }}; echo TYT-OK; \
+        "PATH=\"$PATH:/usr/local/bin:/opt/homebrew/bin\"; command -v tmux >/dev/null 2>&1 || {{ echo TYT-NOTMUX; exit 0; }}; echo TYT-OK; \
          tmux -L tyotor list-sessions -F {q} 2>/dev/null | sed 's/^/TYT-S tyotor\u{1f}/'; \
          tmux list-sessions -F {q} 2>/dev/null | sed 's/^/TYT-S \u{1f}/'"
     )
@@ -147,6 +147,22 @@ pub fn list(host: &str) -> RemoteBox {
     RemoteBox { host: host.into(), sessions: parse_list(&txt), error: None }
 }
 
+/// `tyotor boxes <host>`: what the Remote box dialog would list.
+pub fn boxes_cli(args: &[String]) {
+    for h in args {
+        let b = list(h);
+        match &b.error {
+            Some(e) => println!("{h}: {e}"),
+            None => {
+                println!("{h}: {} session(s)", b.sessions.len());
+                for s in &b.sessions {
+                    println!("  {:<28} {:<16} {:<12} {}{}", s.name.clone().unwrap_or_else(|| s.tmux.clone()), s.socket.as_deref().map(|x| format!("tmux -L {x}")).unwrap_or_else(|| "tmux".into()), s.command, s.cwd, if s.attached { "  (attached)" } else { "" });
+                }
+            }
+        }
+    }
+}
+
 #[tauri::command]
 pub async fn remote_list(host: String) -> RemoteBox {
     let h = host.clone();
@@ -169,7 +185,8 @@ pub fn attach_args(r: &Remote) -> Result<Vec<String>, String> {
         None => String::new(),
     };
     // TERM travels with ssh -t; unset TMUX in case the login shell sits in tmux itself
-    let line = format!("env -u TMUX tmux{sock} attach-session -t {}", crate::pty::sh_quote(&format!("={}", r.tmux)));
+    // a Mac's non-login ssh shell has no Homebrew on PATH
+    let line = format!("PATH=\"$PATH:/usr/local/bin:/opt/homebrew/bin\" exec env -u TMUX tmux{sock} attach-session -t {}", crate::pty::sh_quote(&format!("={}", r.tmux)));
     Ok(["-t", "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=30", "-o", "ServerAliveCountMax=3", "--", &r.host, &line].iter().map(|s| s.to_string()).collect())
 }
 
@@ -214,7 +231,7 @@ mod tests {
         let r = Remote { host: "oldnuc".into(), socket: Some("tyotor".into()), tmux: "it's".into() };
         let a = attach_args(&r).unwrap();
         assert_eq!(a[a.len() - 2], "oldnuc");
-        assert_eq!(a[a.len() - 1], "env -u TMUX tmux -L tyotor attach-session -t '=it'\\''s'");
+        assert_eq!(a[a.len() - 1], "PATH=\"$PATH:/usr/local/bin:/opt/homebrew/bin\" exec env -u TMUX tmux -L tyotor attach-session -t '=it'\\''s'");
         assert!(attach_args(&Remote { host: "-x".into(), socket: None, tmux: "a".into() }).is_err());
         assert!(attach_args(&Remote { host: "h".into(), socket: Some("a b".into()), tmux: "a".into() }).is_err());
     }
