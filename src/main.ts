@@ -369,7 +369,8 @@ async function addSessionReq(r: AddReq) {
   if (s) Object.assign(s, fields);
   else {
     // imported asleep (💤): listed and resumable, but not started — saves memory
-    s = { id: uid("s"), ...fields, sessionId: r.sid || undefined, launchedBefore: !!r.sid, autostart: true, order: Date.now(), hibernated: !!r.hibernated };
+    // no --handle: derive one in this machine's Parley namespace, or start() refuses the agent
+    s = { id: uid("s"), ...fields, agent: fields.agent || (fields.profile === "shell" ? undefined : handleFor(r.name)), sessionId: r.sid || undefined, launchedBefore: !!r.sid, autostart: true, order: Date.now(), hibernated: !!r.hibernated };
     S.sessions.push(s);
   }
   saveNow();
