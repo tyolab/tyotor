@@ -696,6 +696,8 @@ async function start(s: Session, opts: { fresh?: boolean; adoptOnly?: boolean } 
     });
     rt.running = true;
     rt.mode = res.mode;
+    // the pane may have been laid out while the spawn was in flight; that resize was dropped (not running yet)
+    invoke("pty_resize", { id: s.id, cols: term.cols, rows: term.rows }).catch(() => {});
     rt.status = "busy";
     if (res.sessionId) s.sessionId = res.sessionId;
     if (res.tmuxName) s.tmuxName = res.tmuxName;
