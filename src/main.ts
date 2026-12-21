@@ -641,6 +641,11 @@ function fitSoon(id: string) {
   }, 30));
 }
 
+/** No known conversation id, and another agent of the same kind lives in the same folder: "resume the last
+ *  conversation here" would pick up the neighbour's conversation, so such an agent starts a new one instead. */
+const sharesDirBlind = (s: Session) =>
+  !s.sessionId && S.sessions.some((x) => x.id !== s.id && x.profile === s.profile && (x.cwd || "") === (s.cwd || ""));
+
 async function start(s: Session, opts: { fresh?: boolean; adoptOnly?: boolean } = {}) {
   if (!mine(s)) return emit("focus-session", { id: s.id });
   const rt = ensureRuntime(s);
@@ -681,7 +686,7 @@ async function start(s: Session, opts: { fresh?: boolean; adoptOnly?: boolean } 
       req: {
         id: s.id, kind, profile, name: s.name, agent: handle(s), realId: realId(s), job: s.job, legacyHandle: s.legacyHandle,
         cwd: s.cwd || HOME, args: s.args,
-        sessionId: s.sessionId, forkOf: s.forkOf, launchedBefore: !!s.launchedBefore, fresh: !!opts.fresh,
+        sessionId: s.sessionId, forkOf: s.forkOf, launchedBefore: !!s.launchedBefore && !sharesDirBlind(s), fresh: !!opts.fresh,
         startup: s.startup, tmuxName: s.tmuxName, remote: s.remote, cols: term.cols, rows: term.rows,
         // one waker per pane: if Tyotor watches it, Parley's Stop-hook stays quiet
         env: s.watch?.on ? { PARLEY_STOP_MODE: "off" } : {},
