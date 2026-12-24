@@ -134,7 +134,7 @@ export function migrate(s: Partial<AppState>): AppState {
   return out;
 }
 
-/** "work3-agent-trader#2" -> "trader"; "alice" -> "alice". */
+/** "mybox-agent-backend#2" -> "backend"; "alice" -> "alice". */
 export function groupFromHandle(h?: string): string {
   if (!h) return "imported";
   const base = h.replace(/#\d+$/, "");
@@ -151,5 +151,5 @@ export function ensureDefaultProject(st: AppState, workspaceId: string): Project
   return p;
 }
 
-/** "/data/tyolab/node/tyostocks" -> "tyostocks" */
+/** "/home/me/code/website" -> "website" */
 export const baseName = (p: string) => p.replace(/\/+$/, "").split("/").pop() || p;

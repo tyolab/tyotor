@@ -312,7 +312,7 @@ async function handleOpenWindow(r: OpenReq, firstLaunch: boolean) {
   if (r.project) {
     let p = find(S.projects, r.project);
     if (!p) {
-      // new project: its own workspace, directory found on disk (e.g. /data/…/tyoman)
+      // new project: its own workspace, directory found on disk (e.g. ~/code/website)
       const cwd = (await invoke<string | null>("find_project_dir", { name: r.project })) || "";
       // --workspace given: the project goes there (made if new); else its own workspace
       let w = r.workspace ? find(S.workspaces, r.workspace) : undefined;
@@ -448,7 +448,7 @@ const handle = (s: Session) => s.liveHandle || wanted(s);
 const realId = (s: Session) => s.realId || wanted(s).replace(/#\d+$/, "");
 const parleyAuth = () => ({ gw: S.settings.parleyGw || null, token: S.settings.parleyToken || null });
 
-/** Parley real-id shape for a name: "<box>-agent-<slug>" ("Trader FX" → "work3-agent-trader-fx"). */
+/** Parley real-id shape for a name: "<box>-agent-<slug>" ("Backend API" → "mybox-agent-backend-api"). */
 function handleFor(name: string): string {
   const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
   const box = ROOMS.box || "";
@@ -2571,7 +2571,7 @@ function newTeamDialog(wid?: string) {
 }
 
 async function newProject(wid: string): Promise<Project | undefined> {
-  const name = await ask("New project", "name, e.g. tyostocks / reach-ios");
+  const name = await ask("New project", "name, e.g. website / mobile-app");
   if (!name?.trim()) return;
   const cwd = await ask("Default directory for its agents", "", HOME);
   const p: Project = { id: uid("pj"), name: name.trim(), workspaceId: wid, cwd: (cwd || "").trim(), order: Date.now() };
@@ -3061,8 +3061,8 @@ function editSession(s?: Session, wsId?: string, place?: { at: string; dir: "row
     group: "", cwd: pj0.cwd || HOME, args: [...(pj0.args?.length ? pj0.args : S.settings.defaultArgs?.[pj0.profile || "claude"] ?? [])], autostart: true, rooms: [...(pj0.rooms || [])], order: Date.now(),
   };
   const f = {
-    name: h("input", { value: cur.name, placeholder: "e.g. trader-asx" }) as HTMLInputElement,
-    agent: h("input", { value: cur.agent || "", placeholder: "Parley handle (defaults to name), e.g. work3-agent-asx#1" }) as HTMLInputElement,
+    name: h("input", { value: cur.name, placeholder: "e.g. backend-api" }) as HTMLInputElement,
+    agent: h("input", { value: cur.agent || "", placeholder: `Parley handle (defaults to name), e.g. ${ROOMS.box || "mybox"}-agent-backend` }) as HTMLInputElement,
     profile: h("select", {}, [...S.profiles.map((p) => h("option", { value: p.id, selected: p.id === cur.profile }, [p.label])), h("option", { value: "shell", selected: cur.profile === "shell" }, ["Plain shell"])]) as HTMLSelectElement,
     ws: h("select", {}, S.workspaces.map((w) => h("option", { value: w.id, selected: w.id === cur.workspaceId }, [w.name]))) as HTMLSelectElement,
     project: h("select") as HTMLSelectElement,
@@ -3071,7 +3071,7 @@ function editSession(s?: Session, wsId?: string, place?: { at: string; dir: "row
     args: h("input", { value: cur.args.join(" "), placeholder: "extra args, e.g. --dangerously-skip-permissions" }) as HTMLInputElement,
     sid: h("input", { value: cur.sessionId || "", placeholder: "agent session id (auto)" }) as HTMLInputElement,
     rooms: h("input", { value: cur.rooms.join(", "), placeholder: "rooms this agent belongs to, comma separated (shown vs. actual Parley membership)" }) as HTMLInputElement,
-    job: h("textarea", { rows: 4, placeholder: "Role brief, sent only when this agent has to start a NEW conversation. e.g. You are the ASX trader…" }, [cur.job || ""]) as HTMLTextAreaElement,
+    job: h("textarea", { rows: 4, placeholder: "Role brief, sent only when this agent has to start a NEW conversation. e.g. You are the backend reviewer…" }, [cur.job || ""]) as HTMLTextAreaElement,
     auto: h("input", { type: "checkbox", checked: cur.autostart }) as HTMLInputElement,
     follow: h("input", { type: "checkbox", checked: isNew || (!!cur.agent && cur.agent === handleFor(cur.name)), title: "keep the Parley handle in step with the name" }) as HTMLInputElement,
   };
@@ -3208,7 +3208,7 @@ async function importDialog() {
   const trows = tmux.filter((t) => !t.tyotorId && !knownTmux.has(t.name)).map((t) => ({ t, on: h("input", { type: "checkbox" }) as HTMLInputElement }));
   modal("Import running agents", [
     h("p", { class: "hint" }, ["Agents found running on this machine (e.g. in Terminator). Each becomes a deck entry that resumes the same conversation with the same name and handle. ",
-      h("b", {}, ["Close the originals before restoring"]), " so two processes don't share one conversation. Workspace defaults to the handle's group (work3-agent-", h("i", {}, ["trader"]), "#2 → trader)."]),
+      h("b", {}, ["Close the originals before restoring"]), " so two processes don't share one conversation. Workspace defaults to the handle's group (mybox-agent-", h("i", {}, ["backend"]), "#2 → backend)."]),
     rows.length ? h("table", { class: "imp" }, [
       h("tr", {}, ["", "name / handle", "workspace", "agent", "session", "dir", "args"].map((x) => h("th", {}, [x]))),
       ...rows.flatMap((r) => [h("tr", {}, [h("td", {}, [r.on]), h("td", {}, [r.name]), h("td", {}, [r.ws]), h("td", {}, [r.f.kind]),
@@ -3325,7 +3325,7 @@ function applyTerminator(plan: TPlan) {
     const w: Workspace = { id: uid("ws"), name: t.name, cols: 0, layout: t.tree };
     S.workspaces.push(w);
     defProject(w.id);
-    // projects by directory (e.g. all traders in tyostocks/ → project "tyostocks")
+    // projects by directory (e.g. every agent in website/ → project "website")
     for (const s of t.sessions) (s.workspaceId = w.id), (s.projectId = projectByCwd(w.id, s.cwd).id), S.sessions.push(s);
   }
   save();
