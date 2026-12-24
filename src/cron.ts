@@ -70,9 +70,8 @@ export function nextRun(c: Cron, tz: string | undefined, from = new Date()): Dat
 }
 
 export const PRESETS: { label: string; cron: string; tz?: string }[] = [
-  { label: "Weekdays 09:45 Sydney (ASX pre-market)", cron: "45 9 * * 1-5", tz: "Australia/Sydney" },
-  { label: "Weekdays 16:15 Sydney (ASX after close)", cron: "15 16 * * 1-5", tz: "Australia/Sydney" },
-  { label: "Weekdays 09:15 New York (US pre-market)", cron: "15 9 * * 1-5", tz: "America/New_York" },
+  { label: "Weekdays 09:00 (local)", cron: "0 9 * * 1-5" },
+  { label: "Weekdays 17:30 (local)", cron: "30 17 * * 1-5" },
   { label: "Every 30 minutes", cron: "*/30 * * * *" },
   { label: "Hourly", cron: "0 * * * *" },
   { label: "Daily 08:00 (local)", cron: "0 8 * * *" },

@@ -1999,6 +1999,8 @@ function setFocus(id: string) {
   else if (viewMode() === "tabs") renderSessionTabs();
   document.querySelectorAll(".pane").forEach((p) => p.classList.toggle("focused", (p as HTMLElement).dataset.id === id));
   rt?.term?.focus();
+  // a tab pressed with the mouse takes the focus back right after this handler: focus the terminal again once the press is done
+  setTimeout(() => focusedId === id && !(/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName || "") && !document.activeElement?.closest(".xterm")) && RT.get(id)?.term?.focus(), 0);
   renderSidebar();
 }
 
@@ -3042,7 +3044,7 @@ async function renameWorkspace(w: Workspace) {
 }
 
 async function addWorkspace() {
-  const v = await ask("New workspace", "e.g. ASX, US, FX, Crypto…");
+  const v = await ask("New workspace", "e.g. Work, Personal, Client A…");
   if (!v) return;
   const w = { id: uid("ws"), name: v, cols: 0 };
   S.workspaces.push(w);
