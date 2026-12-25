@@ -1091,7 +1091,7 @@ function paletteItems(): PItem[] {
   act("Mission control", "Ctrl+Shift+M — every agent at a glance", () => toggleBoard(true));
   act("Quick terminal (drop-down)", "bind `tyotor --quick` to a global hotkey", () => (VIEW.kind === "main" ? toggleQuick() : emit("ctl", { cmd: "open-window", quick: true })));
   act("Restore all", "start every autostart agent (all windows)", () => (emit("restore-all"), restoreAll()));
-  act("New agent…", "Ctrl+Shift+A", () => editSession(undefined, S.activeWorkspace));
+  act("New agent…", "Ctrl+Shift+A", () => editSession());
   act("New shell (split right)", "Ctrl+Shift+E", () => newShell(focusedId, "row"));
   act("New shell (split down)", "Ctrl+Shift+O", () => newShell(focusedId, "column"));
   act("Toggle tab view / split view", "Ctrl+Shift+L", () => setViewMode(viewMode() === "tabs" ? "split" : "tabs"));
@@ -3056,8 +3056,10 @@ async function addWorkspace() {
 
 function editSession(s?: Session, wsId?: string, place?: { at: string; dir: "row" | "column" }, projectId?: string) {
   const isNew = !s;
-  const wid0 = wsId || S.activeWorkspace || S.workspaces[0].id;
-  const pj0 = proj(projectId) || proj(sess(focusedId)?.workspaceId === wid0 ? sess(focusedId)?.projectId : undefined) || defProject(wid0);
+  // a project / workspace window adds to itself by default (S.activeWorkspace is the MAIN window's tab)
+  const own = VIEW.kind === "project" ? proj(VIEW.target) : undefined;
+  const wid0 = wsId || own?.workspaceId || (VIEW.kind === "workspace" ? VIEW.target : S.activeWorkspace) || S.workspaces[0].id;
+  const pj0 = proj(projectId) || (own && own.workspaceId === wid0 ? own : undefined) || proj(sess(focusedId)?.workspaceId === wid0 ? sess(focusedId)?.projectId : undefined) || defProject(wid0);
   const cur: Session = s ?? {
     id: uid("s"), name: "", profile: pj0.profile || "claude", workspaceId: wid0, projectId: pj0.id,
     group: "", cwd: pj0.cwd || HOME, args: [...(pj0.args?.length ? pj0.args : S.settings.defaultArgs?.[pj0.profile || "claude"] ?? [])], autostart: true, rooms: [...(pj0.rooms || [])], order: Date.now(),
@@ -3173,6 +3175,7 @@ function editSession(s?: Session, wsId?: string, place?: { at: string; dir: "row
     // Tyotor is authoritative for name/job; a changed handle is mirrored by its next check-in
     if (S.settings.parleyCheckin && metaChanged && !handleChanged && cur.launchedBefore)
       invoke("parley_agent_meta", { id: cur.id, realId: realId(cur), name: cur.name, job: cur.job ?? null, ...parleyAuth() }).catch((e) => invoke("debug_log", { msg: `parley meta ${cur.name}: ${e}` }));
+    if (isNew && !mine(cur)) toast(`${cur.name} added to ${proj(cur.projectId)?.name ?? "another project"}: it opens in that project's window`);
     if (isNew) start(cur).then(() => setFocus(cur.id));
     else if ((renamed || handleChanged) && RT.get(cur.id)?.running) {
       // the handle is the agent's env, so it needs a restart; resume keeps the conversation
@@ -3444,7 +3447,7 @@ function globalKeyImpl(e: KeyboardEvent): boolean {
       if (n) setFocus(n);
       return true;
     }
-    case "KeyA": return editSession(undefined, S.activeWorkspace, focusedId ? { at: focusedId, dir: "row" } : undefined), true;
+    case "KeyA": return editSession(undefined, undefined, focusedId ? { at: focusedId, dir: "row" } : undefined), true;
     case "KeyB": return toggleSidebar(), true;
     case "KeyF": { const f2 = sess(focusedId); if (f2) openSearch(f2); return true; }
     case "KeyS": return openConvSearch(), true;
