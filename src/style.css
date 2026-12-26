@@ -101,6 +101,11 @@ body.broadcasting .pane.focused { border-color: var(--bad); }
 .menu { position: fixed; z-index: 100; background: var(--panel2); border: 1px solid var(--line); border-radius: 6px; padding: 4px; min-width: 200px; box-shadow: 0 6px 24px #000a; }
 .menu .mi { padding: 4px 10px; border-radius: 4px; cursor: pointer; }
 .menu .mi:hover { background: #22304a; }
+.menu .mi.has-sub { display: flex; justify-content: space-between; gap: 16px; }
+.menu .mi.has-sub .sub-arrow { color: var(--dim, #8a93a6); }
+.menu.sub { display: none; max-height: 70vh; overflow-y: auto; cursor: default; }
+.menu .mi.open > .menu.sub { display: block; }
+.menu .mi.open { background: #22304a; }
 .menu hr { border: none; border-top: 1px solid var(--line); margin: 3px 0; }
 .modal-wrap { position: fixed; inset: 0; z-index: 200; background: #0009; display: flex; align-items: center; justify-content: center; }
 .modal { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; width: min(860px, 94vw); max-height: 90vh; display: flex; flex-direction: column; }

@@ -2974,13 +2974,35 @@ async function runButton(b: ToolButton) {
 
 // ---------------------------------------------------------------- menus & dialogs
 
-function menu(e: MouseEvent, items: [string, () => void][]) {
+type MenuItem = [string, (() => void) | MenuItem[]];
+function menu(e: MouseEvent, items: MenuItem[]) {
   e.preventDefault();
   e.stopPropagation();
   document.querySelector(".menu")?.remove();
-  const m = h("div", { class: "menu" }, items.map(([l, f]) => l === "-" ? h("hr") : h("div", { class: "mi", onclick: () => { m.remove(); f(); } }, [l])));
+  const build = (list: MenuItem[], sub = false): HTMLElement => h("div", { class: sub ? "menu sub" : "menu" }, list.map(([l, f]) => {
+    if (l === "-") return h("hr");
+    if (typeof f === "function") return h("div", { class: "mi", onclick: () => { m.remove(); f(); } }, [l]);
+    // an array instead of an action: a submenu that opens beside the row
+    const child = build(f, true);
+    const row = h("div", { class: "mi has-sub" }, [l, h("span", { class: "sub-arrow" }, ["▸"]), child]);
+    const open = () => {
+      row.parentElement?.querySelectorAll(":scope > .mi.open").forEach((x) => x !== row && x.classList.remove("open"));
+      row.classList.add("open");
+      const r = row.getBoundingClientRect(), w = child.offsetWidth, ht = child.offsetHeight;
+      child.style.left = `${r.right + w > innerWidth ? Math.max(0, r.left - w) : r.right}px`;
+      child.style.top = `${Math.max(4, Math.min(r.top - 4, innerHeight - ht - 4))}px`;
+    };
+    row.addEventListener("mouseenter", open);
+    row.addEventListener("click", (ev) => { if (!child.contains(ev.target as Node)) open(); });
+    return row;
+  }));
+  const m = build(items);
+  m.addEventListener("mouseover", (ev) => {
+    const mi = (ev.target as HTMLElement).closest(".mi");
+    if (mi && mi.parentElement === m && !mi.classList.contains("has-sub")) m.querySelectorAll(":scope > .mi.open").forEach((x) => x.classList.remove("open"));
+  });
   m.style.left = `${Math.min(e.clientX, innerWidth - 220)}px`;
-  m.style.top = `${Math.min(e.clientY, innerHeight - items.length * 28)}px`;
+  m.style.top = `${Math.max(0, Math.min(e.clientY, innerHeight - items.length * 28))}px`;
   document.body.appendChild(m);
   setTimeout(() => addEventListener("mousedown", function off(ev) { if (!m.contains(ev.target as Node)) (m.remove(), removeEventListener("mousedown", off)); }), 0);
 }
@@ -3006,8 +3028,8 @@ function sessMenu(e: MouseEvent, s: Session) {
     ["-", () => {}],
     ["⏰ Schedules…", () => schedulesDialog(s)],
     ["Move to group…", () => moveToGroupDialog(s)],
-    ...projectsIn(s.workspaceId).filter((p) => p.id !== s.projectId).map((p) => [`Move to project ${p.name}`, () => { s.projectId = p.id; save(); renderSidebar(); }] as [string, () => void]),
-    ...S.workspaces.filter((w) => w.id !== s.workspaceId).map((w) => [`Move to tab ${w.name}`, () => { moveTo(s, w.id); save(); renderAll(); }] as [string, () => void]),
+    ...(projectsIn(s.workspaceId).length > 1 ? [["Move to project", projectsIn(s.workspaceId).filter((p) => p.id !== s.projectId).map((p) => [p.name, () => { s.projectId = p.id; save(); renderSidebar(); }] as MenuItem)] as MenuItem] : []),
+    ...(S.workspaces.length > 1 ? [["Move to tab", S.workspaces.filter((w) => w.id !== s.workspaceId).map((w) => [w.name, () => { moveTo(s, w.id); save(); renderAll(); }] as MenuItem)] as MenuItem] : []),
     ...(s.sessionId && S.profiles.find((x) => x.id === s.profile)?.forkArgs?.length ? [["⑂ Fork conversation…", () => forkSession(s)] as [string, () => void]] : []),
     ...(s.worktree ? [["⎇ Worktree: diff / merge…", () => worktreeDialog(s)] as [string, () => void]] : []),
     ...(s.profile !== "attach" ? [[s.record ? "⏹ Stop recording" : "⏺ Record session", () => toggleRecord(s)] as [string, () => void]] : []),
