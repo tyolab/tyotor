@@ -3,6 +3,13 @@
 A Terminator-style terminal for running **fleets of named AI coding agents**: Claude Code, Codex,
 Gemini, opencode, Kimi, pi, aider or anything else.
 
+![Split view: agents and shells side by side, grouped by workspace and project](docs/screenshots/split-view.png)
+
+More screenshots (a demo deck; the running panes are plain shells standing in for agents):
+[tabs view with a side shell](docs/screenshots/tabs-view-side-shell.png) ·
+[mission control](docs/screenshots/mission-control.png) ·
+[pane menu](docs/screenshots/context-menu.png)
+
 - **Restore everything** after a reboot: every tab, split, cwd, name, Parley handle and *the same
   conversation* (resume by session id), started in staggered order.
 - **Names that stick**: name ↔ agent session id ↔ tmux session, exported as `PARLEY_AGENT`.
