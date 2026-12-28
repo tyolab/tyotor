@@ -110,6 +110,8 @@ export interface Session {
   order: number;
   /** stopped to save memory; Restore all leaves it asleep, ▶ wakes it (resume) */
   hibernated?: boolean;
+  /** the agent's side shell: a terminal in the agent's folder, in a drawer at the bottom of its pane */
+  side?: { open?: boolean; size?: number; tmuxName?: string };
   /** "watch rooms": Tyotor nudges the agent when its rooms get new messages while it's idle */
   watch?: Watch;
   /** scheduled prompts (cron) */

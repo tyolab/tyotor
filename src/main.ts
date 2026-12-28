@@ -481,7 +481,11 @@ function ensureRuntime(s: Session): Runtime {
   head.addEventListener("dragstart", (e) => ((dragType = DT.s), e.dataTransfer!.setData("text/tyotor", s.id)));
   head.addEventListener("dragend", endDrag);
   const pane = h("section", { class: "pane", "data-id": s.id }, [head, body]);
-  pane.addEventListener("mousedown", () => setFocus(s.id), true);
+  pane.addEventListener("mousedown", (e) => {
+    const sd = SIDE.get(s.id);
+    if (sd) sd.keys = !!(e.target as HTMLElement).closest(".side-body");
+    setFocus(s.id);
+  }, true);
   pane.addEventListener("dragover", (e) => e.dataTransfer!.types.includes("text/tyotor") && (e.preventDefault(), pane.classList.add("drop")));
   pane.addEventListener("dragleave", () => pane.classList.remove("drop"));
   pane.addEventListener("drop", (e) => {
@@ -677,6 +681,7 @@ async function start(s: Session, opts: { fresh?: boolean; adoptOnly?: boolean } 
     rt.status = "busy";
     rt.mode = rt.mode || "adopted";
     renderAll();
+    if (s.side?.open) sideOpen(s, false);
     return;
   }
   if (opts.adoptOnly) return disposeTerm(s);
@@ -710,6 +715,7 @@ async function start(s: Session, opts: { fresh?: boolean; adoptOnly?: boolean } 
     renderAll();
     // Jobs / rooms only matter when the agent didn't come back with its memory.
     if (kind === "agent" && res.mode !== "reattach") afterStart(s, res.mode);
+    if (s.side?.open) sideOpen(s, false);
   } catch (e) {
     rt.status = "exited";
     term.writeln(`\r\n\x1b[31m[tyotor] failed to start: ${e}\x1b[0m`);
@@ -790,7 +796,159 @@ async function hibernate(s: Session) {
   if (s.profile === "shell" || s.profile === "attach") return;
   s.hibernated = true;
   save();
+  await sideClose(s);
   await stop(s, true);
+}
+
+// ---------------------------------------------------------------- side shell
+
+/** A plain terminal in the agent's folder, in a drawer at the bottom of the agent's pane. It is not a deck
+ *  entry: hiding it keeps the shell alive, closing it ends the shell, and it opens again on demand. */
+interface Side { el: HTMLElement; box: HTMLElement; term?: Terminal; fit?: FitAddon; running: boolean; /** the keyboard goes here, not to the agent */ keys?: boolean }
+const SIDE = new Map<string, Side>();
+const sideId = (id: string) => `${id}~sh`;
+const canSide = (s: Session) => s.profile !== "shell" && s.profile !== "attach";
+const sideShown = (id: string) => !!SIDE.get(id)?.el.classList.contains("open");
+
+/** Give the keyboard to the pane's agent, or to its side shell when that was used last. */
+function focusTerm(id: string) {
+  const sd = SIDE.get(id);
+  if (sd?.keys && sd.term && sideShown(id)) sd.term.focus();
+  else RT.get(id)?.term?.focus();
+}
+
+function sideEl(s: Session): Side {
+  let sd = SIDE.get(s.id);
+  if (sd) return sd;
+  const rt = ensureRuntime(s);
+  const box = h("div", { class: "side-body" });
+  const grip = h("div", { class: "side-grip", title: "drag to resize" });
+  const el = h("div", { class: "side" }, [
+    grip,
+    h("div", { class: "side-bar" }, [
+      h("span", { class: "side-t" }, ["shell"]),
+      h("span", { class: "side-cwd" }, [(s.cwd || HOME).replace(HOME, "~")]),
+      h("span", { class: "sp" }),
+      h("button", { title: "hide (the shell keeps running) · Ctrl+Shift+J", onclick: () => sideToggle(s) }, ["▾"]),
+      h("button", { title: "close: end the shell and free its memory", onclick: () => sideClose(s) }, ["✕"]),
+    ]),
+    box,
+  ]);
+  el.style.height = `${s.side?.size || 260}px`;
+  grip.addEventListener("mousedown", (e) => {
+    e.preventDefault();
+    const y0 = e.clientY, h0 = el.offsetHeight;
+    const move = (ev: MouseEvent) => (el.style.height = `${Math.max(80, Math.min(rt.pane.clientHeight - 120, h0 + y0 - ev.clientY))}px`);
+    const up = () => {
+      removeEventListener("mousemove", move);
+      removeEventListener("mouseup", up);
+      s.side = { ...s.side, size: el.offsetHeight };
+      save();
+    };
+    addEventListener("mousemove", move);
+    addEventListener("mouseup", up);
+  });
+  sd = { el, box, running: false };
+  const me = sd;
+  new ResizeObserver(() => {
+    if (me.fit && box.clientWidth > 20 && box.clientHeight > 20) try { me.fit.fit(); } catch { /* not laid out yet */ }
+  }).observe(box);
+  rt.pane.appendChild(el);
+  SIDE.set(s.id, sd);
+  return sd;
+}
+
+async function sideOpen(s: Session, focus = true) {
+  if (!canSide(s) || !mine(s)) return;
+  const sd = sideEl(s), id = sideId(s.id);
+  if (!s.side?.open) (s.side = { ...s.side, open: true }), save();
+  sd.el.classList.add("open");
+  if (!sd.term) {
+    const term = new Terminal({
+      fontSize: S.settings.fontSize, fontFamily: S.settings.fontFamily, scrollback: S.settings.scrollback, cursorBlink: false,
+      theme: { background: "#0c0f14", foreground: "#d8dee9", cursor: "#5fd7af", selectionBackground: "#33415580" },
+    });
+    const fit = new FitAddon();
+    term.loadAddon(fit);
+    term.loadAddon(new WebLinksAddon());
+    term.open(sd.box);
+    term.onData((d) => invoke("pty_write", { id, data: d }).catch(() => {}));
+    term.onResize(({ cols, rows }) => sd.running && invoke("pty_resize", { id, cols, rows }).catch(() => {}));
+    term.attachCustomKeyEventHandler((e) => {
+      if (e.type !== "keydown") return true;
+      if (e.code === "F12" || (e.altKey && e.code === "Digit0") || (e.ctrlKey && e.code === "BracketRight")) return false;
+      if (e.ctrlKey && e.shiftKey && e.code === "KeyC") return e.preventDefault(), copyText(cleanCopy(term.getSelection())), false;
+      if (e.ctrlKey && e.shiftKey && e.code === "KeyV") {
+        e.preventDefault();
+        invoke<string>("clipboard_read").then((t) => term.paste(cleanPaste(t))).catch(() => toast("clipboard is empty"));
+        return false;
+      }
+      return !globalKey(e);
+    });
+    term.element?.addEventListener("contextmenu", (e) => {
+      e.preventDefault();
+      if (term.hasSelection()) (copyText(cleanCopy(term.getSelection())), term.clearSelection(), flashCopied(sd.el));
+    });
+    sd.term = term;
+    sd.fit = fit;
+  }
+  const term = sd.term;
+  try { sd.fit!.fit(); } catch { /* hidden tab: sized when it shows */ }
+  await new Promise((r) => setTimeout(r, 40));
+  if (!sd.running) {
+    const mkChan = () => {
+      const c = new Channel<string>();
+      c.onmessage = (d) => term.write(d);
+      return c;
+    };
+    try {
+      if (!(await invoke<boolean>("pty_rebind", { id, onData: mkChan(), cols: term.cols, rows: term.rows }))) {
+        const res = await invoke<{ tmuxName?: string }>("pty_spawn", {
+          req: { id, kind: "shell", name: `${s.name} shell`, cwd: s.cwd || HOME, args: [], tmuxName: s.side?.tmuxName, cols: term.cols, rows: term.rows, env: {} },
+          settings: { ...S.settings, backend: s.backend || S.settings.backend },
+          onData: mkChan(),
+        });
+        if (res.tmuxName && res.tmuxName !== s.side?.tmuxName) (s.side = { ...s.side, tmuxName: res.tmuxName }), save();
+      }
+      sd.running = true;
+      invoke("pty_resize", { id, cols: term.cols, rows: term.rows }).catch(() => {});
+    } catch (e) {
+      term.writeln(`\r\n\x1b[31m[tyotor] shell failed to start: ${e}\x1b[0m`);
+    }
+  }
+  if (focus) (sd.keys = true), focusedId === s.id ? term.focus() : setFocus(s.id);
+  renderHeads();
+}
+
+/** Show or hide the drawer; a hidden shell keeps running. */
+function sideToggle(s: Session) {
+  const sd = SIDE.get(s.id);
+  if (!sd || !sideShown(s.id)) return void sideOpen(s);
+  sd.el.classList.remove("open");
+  sd.keys = false;
+  s.side = { ...s.side, open: false };
+  save();
+  renderHeads();
+  fitSoon(s.id);
+  if (focusedId === s.id) RT.get(s.id)?.term?.focus();
+}
+
+/** End the shell and free what it used; the drawer can be opened again later (a new shell). */
+async function sideClose(s: Session) {
+  const sd = SIDE.get(s.id);
+  if (!sd && !s.side?.tmuxName) return;
+  await invoke("pty_kill", { id: sideId(s.id), terminate: true, tmuxName: s.side?.tmuxName, tmuxSocket: S.settings.tmuxSocket }).catch(() => {});
+  if (sd) {
+    sd.term?.dispose();
+    sd.term = sd.fit = undefined;
+    sd.running = sd.keys = false;
+    sd.el.classList.remove("open");
+  }
+  s.side = s.side?.size ? { size: s.side.size } : undefined;
+  save();
+  renderHeads();
+  fitSoon(s.id);
+  if (focusedId === s.id) RT.get(s.id)?.term?.focus();
 }
 
 async function restart(s: Session, fresh = false) {
@@ -929,6 +1087,11 @@ function renderMem() {
 }
 
 listen<{ id: string; code?: number }>("pty-exit", (ev) => {
+  if (ev.payload.id.endsWith("~sh")) {
+    const owner = sess(ev.payload.id.slice(0, -3));
+    if (owner && SIDE.get(owner.id)?.running) sideClose(owner);
+    return;
+  }
   const rt = RT.get(ev.payload.id);
   if (!rt) return;
   rt.running = false;
@@ -1998,9 +2161,9 @@ function setFocus(id: string) {
   if (viewMode() === "tabs" && rt && !rt.pane.isConnected) renderStage();
   else if (viewMode() === "tabs") renderSessionTabs();
   document.querySelectorAll(".pane").forEach((p) => p.classList.toggle("focused", (p as HTMLElement).dataset.id === id));
-  rt?.term?.focus();
+  focusTerm(id);
   // a tab pressed with the mouse takes the focus back right after this handler: focus the terminal again once the press is done
-  setTimeout(() => focusedId === id && !(/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName || "") && !document.activeElement?.closest(".xterm")) && RT.get(id)?.term?.focus(), 0);
+  setTimeout(() => focusedId === id && !(/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName || "") && !document.activeElement?.closest(".xterm")) && focusTerm(id), 0);
   renderSidebar();
 }
 
@@ -2801,7 +2964,7 @@ function renderStage() {
     ]));
   }
   for (const [key, el] of wsEls) if (!tabs.some((t) => t.key === key)) (el.remove(), wsEls.delete(key));
-  for (const [id, rt] of RT) if (!sess(id)) (rt.term?.dispose(), rt.pane.remove(), RT.delete(id));
+  for (const [id, rt] of RT) if (!sess(id)) (rt.term?.dispose(), rt.pane.remove(), RT.delete(id), SIDE.get(id)?.term?.dispose(), SIDE.delete(id));
   renderHeads();
   for (const id of RT.keys()) fitSoon(id);
   if (focusedId) document.querySelector(`.pane[data-id="${focusedId}"]`)?.classList.add("focused");
@@ -2827,6 +2990,7 @@ function newShell(at: string | undefined, dir: "row" | "column", wid?: string, p
 
 async function closePane(s: Session) {
   if (s.profile !== "shell" && (await ask(`Close agent "${s.name}"? It is stopped and removed from the deck (its conversation stays on disk). Type yes`, "")) !== "yes") return;
+  await sideClose(s);
   await stop(s, true);
   const w = host(s);
   if (w) w.layout = L.remove(w.layout, s.id);
@@ -2892,6 +3056,7 @@ function renderHeads() {
           }, ["👁"])
         : "",
       rt.running && s.profile !== "shell" && s.profile !== "attach" ? h("button", { title: "hibernate: stop & free memory, resume later", onclick: () => hibernate(s) }, ["💤"]) : "",
+      canSide(s) ? h("button", { class: sideShown(id) ? "side-btn on" : "side-btn", title: "shell in this agent's folder, at the bottom of the pane (Ctrl+Shift+J)", onclick: () => sideToggle(s) }, [">_"]) : "",
       h("button", { title: "zoom (Ctrl+Shift+Z)", onclick: () => toggleZoom(id) }, [zoomedId === id ? "▣" : "⤢"]),
       rt.running
         ? h("button", { title: "restart", onclick: () => restart(s) }, ["↻"])
@@ -3022,6 +3187,7 @@ function sessMenu(e: MouseEvent, s: Session) {
     ...(S.settings.backend === "tmux" && running ? [["Detach view (agent keeps running)", () => stop(s, false)] as [string, () => void]] : []),
     ["Stop", () => stop(s, true)],
     ["-", () => {}],
+    ...(canSide(s) && mine(s) ? [[sideShown(s.id) ? "Hide side shell (Ctrl+Shift+J)" : "Side shell in the agent's folder (Ctrl+Shift+J)", () => sideToggle(s)] as MenuItem] : []),
     ["Split ⇣ shell (Ctrl+Shift+O)", () => newShell(s.id, "column")],
     ["Split ⇢ shell (Ctrl+Shift+E)", () => newShell(s.id, "row")],
     ["Split ⇢ new agent…", () => editSession(undefined, s.workspaceId, { at: s.id, dir: "row" })],
@@ -3457,6 +3623,7 @@ function globalKeyImpl(e: KeyboardEvent): boolean {
   switch (e.code) {
     case "KeyO": return newShell(focusedId, "column"), true;
     case "KeyE": return newShell(focusedId, "row"), true;
+    case "KeyJ": return f && sideToggle(f), true;
     case "KeyW": return f && closePane(f), true;
     case "KeyT": return addWorkspace(), true;
     case "KeyX": case "KeyZ": return focusedId && toggleZoom(focusedId), true;
