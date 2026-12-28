@@ -3,6 +3,7 @@ import "./style.css";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { WebLinksAddon } from "@xterm/addon-web-links";
+import { ImageAddon } from "@xterm/addon-image";
 import { SearchAddon } from "@xterm/addon-search";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { emit, listen } from "@tauri-apps/api/event";
@@ -515,6 +516,14 @@ function placeholder(s: Session) {
   ]));
 }
 
+/** Tell the pty its size in cells and in pixels (the pixel size is what inline images are scaled by). */
+function ptyResize(id: string, term: Terminal) {
+  const scr = term.element?.querySelector(".xterm-screen") as HTMLElement | null;
+  invoke("pty_resize", { id, cols: term.cols, rows: term.rows, pxW: Math.min(65535, Math.round(scr?.clientWidth || 0)), pxH: Math.min(65535, Math.round(scr?.clientHeight || 0)) }).catch(() => {});
+}
+/** Inline images (Sixel, iTerm2): what agents use for image previews. Stored pixels are capped per terminal. */
+const imageAddon = () => new ImageAddon({ storageLimit: 48, sixelSizeLimit: 25000000 });
+
 function ensureTerm(s: Session): Terminal {
   const rt = RT.get(s.id)!;
   if (rt.term) return rt.term;
@@ -528,6 +537,7 @@ function ensureTerm(s: Session): Terminal {
   const fit = new FitAddon();
   term.loadAddon(fit);
   term.loadAddon(new WebLinksAddon());
+  term.loadAddon(imageAddon());
   const search = new SearchAddon();
   term.loadAddon(search);
   rt.search = search;
@@ -537,7 +547,7 @@ function ensureTerm(s: Session): Terminal {
     rt.lastInput = Date.now();
     for (const t of broadcastTargets(s)) invoke("pty_write", { id: t.id, data: d }).catch(() => {});
   });
-  term.onResize(({ cols, rows }) => rt.running && invoke("pty_resize", { id: s.id, cols, rows }).catch(() => {}));
+  term.onResize(() => rt.running && ptyResize(s.id, term));
   term.attachCustomKeyEventHandler((e) => {
     if (e.type !== "keydown") return true;
     // our tmux server's console keys — never send them from the GUI
@@ -702,7 +712,7 @@ async function start(s: Session, opts: { fresh?: boolean; adoptOnly?: boolean } 
     rt.running = true;
     rt.mode = res.mode;
     // the pane may have been laid out while the spawn was in flight; that resize was dropped (not running yet)
-    invoke("pty_resize", { id: s.id, cols: term.cols, rows: term.rows }).catch(() => {});
+    ptyResize(s.id, term);
     rt.status = "busy";
     if (res.sessionId) s.sessionId = res.sessionId;
     if (res.tmuxName) s.tmuxName = res.tmuxName;
@@ -871,9 +881,10 @@ async function sideOpen(s: Session, focus = true) {
     const fit = new FitAddon();
     term.loadAddon(fit);
     term.loadAddon(new WebLinksAddon());
+    term.loadAddon(imageAddon());
     term.open(sd.box);
     term.onData((d) => invoke("pty_write", { id, data: d }).catch(() => {}));
-    term.onResize(({ cols, rows }) => sd.running && invoke("pty_resize", { id, cols, rows }).catch(() => {}));
+    term.onResize(() => sd.running && ptyResize(id, term));
     term.attachCustomKeyEventHandler((e) => {
       if (e.type !== "keydown") return true;
       if (e.code === "F12" || (e.altKey && e.code === "Digit0") || (e.ctrlKey && e.code === "BracketRight")) return false;
@@ -911,7 +922,7 @@ async function sideOpen(s: Session, focus = true) {
         if (res.tmuxName && res.tmuxName !== s.side?.tmuxName) (s.side = { ...s.side, tmuxName: res.tmuxName }), save();
       }
       sd.running = true;
-      invoke("pty_resize", { id, cols: term.cols, rows: term.rows }).catch(() => {});
+      ptyResize(id, term);
     } catch (e) {
       term.writeln(`\r\n\x1b[31m[tyotor] shell failed to start: ${e}\x1b[0m`);
     }

@@ -211,7 +211,7 @@ set -g set-clipboard on
 set -g allow-passthrough on
 set -s extended-keys on
 set -g default-terminal "tmux-256color"
-set -as terminal-features ",xterm-256color:RGB:extkeys:hyperlinks:clipboard:sync:focus:strikethrough:usstyle"
+set -as terminal-features ",xterm-256color:RGB:extkeys:hyperlinks:clipboard:sync:focus:strikethrough:usstyle:sixel"
 set -g aggressive-resize on
 # right-click goes to the app (Claude Code uses it) instead of tmux's own popup menu;
 # mouse selections copy to the system clipboard via OSC 52 (set-clipboard on)
@@ -566,10 +566,13 @@ pub fn pty_write(mgr: tauri::State<'_, Arc<PtyManager>>, id: String, data: Strin
 }
 
 #[tauri::command]
-pub fn pty_resize(mgr: tauri::State<'_, Arc<PtyManager>>, id: String, cols: u16, rows: u16) -> Result<(), String> {
+pub fn pty_resize(mgr: tauri::State<'_, Arc<PtyManager>>, id: String, cols: u16, rows: u16, px_w: Option<u16>, px_h: Option<u16>) -> Result<(), String> {
     let map = mgr.ptys.lock();
     let p = map.get(&id).ok_or("session not running")?;
-    p.master.resize(PtySize { rows: rows.max(2), cols: cols.max(2), pixel_width: 0, pixel_height: 0 }).map_err(|e| e.to_string())
+    // the pixel size lets tmux and the apps scale inline images (Sixel) to the real cell size
+    p.master
+        .resize(PtySize { rows: rows.max(2), cols: cols.max(2), pixel_width: px_w.unwrap_or(0), pixel_height: px_h.unwrap_or(0) })
+        .map_err(|e| e.to_string())
 }
 
 /// Close the view. With `terminate`, also kill the tmux session (i.e. the agent).
