@@ -59,9 +59,76 @@ pub fn notify_cli(args: &[String]) {
     }
     let req = json!({"cmd": "notify", "id": id, "title": title, "body": body, "kind": kind});
     if crate::ctl::request(req).is_err() {
-        // no GUI: still tell the human
+        // no GUI: still tell the human, here and (when configured) through the attention command
+        attention_headless(&id, &kind, &body);
         desktop_notify(title, body);
     }
+}
+
+// ---------------------------------------------------------------- session attention (an outside program hears "this session needs you")
+
+/// Which of the contract's kinds a notification is: an agent asking for input, a finished turn, or unknown.
+pub fn attention_kind(kind: &str) -> &'static str {
+    let k = kind.to_lowercase();
+    if k.contains("waiting") || k.contains("notification") {
+        "waiting"
+    } else if k.contains("stop") || k.contains("agent-turn-complete") || k.contains("idle") {
+        "finished"
+    } else {
+        "notify"
+    }
+}
+
+/// Run the configured attention command with one JSON event on stdin. Never waits for it.
+pub fn attention_run(command: &str, event: &Value) {
+    if command.trim().is_empty() {
+        return;
+    }
+    let Ok(mut child) = Command::new("sh").args(["-c", command]).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() else {
+        return;
+    };
+    if let Some(mut si) = child.stdin.take() {
+        let _ = std::io::Write::write_all(&mut si, event.to_string().as_bytes());
+    }
+    std::thread::spawn(move || {
+        let _ = child.wait(); // reap it; the command itself returns within seconds
+    });
+}
+
+#[tauri::command]
+pub fn attention_emit(command: String, event: Value) {
+    attention_run(&command, &event)
+}
+
+/// The hook path with the GUI closed: `tyotor notify` sends the event itself.
+fn attention_headless(id: &str, kind: &str, body: &str) {
+    let st = crate::headless::load();
+    let cmd = st["settings"]["attentionCommand"].as_str().unwrap_or("").to_string();
+    if cmd.trim().is_empty() {
+        return;
+    }
+    let Some(s) = st["sessions"].as_array().and_then(|a| a.iter().find(|s| s["id"].as_str() == Some(id))) else { return };
+    // a pane attached from another machine has no session here; without tmux there is nothing to open
+    let Some(tmux) = s["tmuxName"].as_str().filter(|t| !t.is_empty() && s["remote"].is_null()) else { return };
+    // at most one event per session per 10 s (the GUI keeps the same limit)
+    let stamp = dirs::runtime_dir().unwrap_or_else(std::env::temp_dir).join(format!("tyotor-attn-{id}"));
+    if std::fs::metadata(&stamp).and_then(|m| m.modified()).ok().and_then(|m| m.elapsed().ok()).is_some_and(|e| e.as_secs() < 10) {
+        return;
+    }
+    let _ = std::fs::write(&stamp, b"");
+    let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let label: String = s["name"].as_str().unwrap_or(tmux).chars().take(60).collect();
+    let mut ev = json!({
+        "session": tmux, "tmux_socket": st["settings"]["tmuxSocket"].as_str().unwrap_or(""),
+        "kind": attention_kind(kind), "label": label, "at": at,
+    });
+    if body != kind {
+        // a hook without a message only has its event name: that is not worth sending as detail
+        ev["detail"] = json!(body.chars().take(120).collect::<String>());
+    }
+    attention_run(&cmd, &ev);
+    // the child must get its stdin before this short-lived process exits
+    std::thread::sleep(std::time::Duration::from_millis(150));
 }
 
 fn atty_stdin() -> bool {

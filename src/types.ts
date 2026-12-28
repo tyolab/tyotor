@@ -196,6 +196,8 @@ export interface Settings {
   /** the first-run "Set up Parley" dialog was shown once (it is not pushed again) */
   parleySetupSeen?: boolean;
   /** typed into an idle agent when a watched room has unread; {rooms} {name} {agent} */
+  /** command that hears "this session needs you": run with one JSON event on stdin (e.g. `tyoreach attention`); empty = off */
+  attentionCommand?: string;
   watchPrompt: string;
   /** minimum seconds between two nudges to the same agent (doubles while unread isn't consumed) */
   watchMinSec: number;

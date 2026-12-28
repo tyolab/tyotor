@@ -54,6 +54,8 @@ interface Runtime {
   prompts: import("@xterm/xterm").IMarker[];
   lastExit?: number;
   lastNotify: number;
+  /** an attention event went out and has not been cleared yet */
+  attnOpen?: boolean;
   lastOut: number;
   mode?: string;
   attention: boolean;
@@ -791,6 +793,7 @@ async function typeInto(s: Session, text: string, submit: boolean) {
 
 async function stop(s: Session, terminate: boolean) {
   const rt = RT.get(s.id);
+  attentionClear(s.id);
   await invoke("pty_kill", { id: s.id, terminate, tmuxName: s.tmuxName, tmuxSocket: S.settings.tmuxSocket });
   if (rt) {
     rt.running = false;
@@ -1546,6 +1549,7 @@ function checkWaiting(id: string, rt: Runtime) {
     const s = sess(id);
     if (s) notifyPane(s, `${s.name} needs you`, "waiting for your answer on screen", "waiting");
   }
+  if (!w && rt.waiting) attentionClear(id); // the prompt left the screen
   rt.waiting = w;
 }
 
@@ -1660,6 +1664,26 @@ function notifyPane(s: Session, title: string, body: string, kind: string) {
   if (looking || Date.now() - rt.lastNotify < 10000) return;
   rt.lastNotify = Date.now();
   if (kind !== "bell") invoke("desktop_notify", { title: `${title} · ${ws(s.workspaceId)?.name ?? ""}`, body }).catch(() => {});
+  const k = /waiting|notification/i.test(kind) ? "waiting" : /stop|idle|agent-turn-complete/i.test(kind) ? "finished" : "notify";
+  if (attention(s, k, body === kind ? undefined : body) && k !== "finished") rt.attnOpen = true;
+}
+
+/** Session attention: tell an outside program (Settings → Attention command, e.g. `tyoreach attention`) that this
+ *  session needs the user, as one JSON event on its stdin. Off unless the command is set. */
+function attention(s: Session, kind: "waiting" | "finished" | "notify" | "cleared", detail?: string): boolean {
+  const command = (S.settings.attentionCommand || "").trim();
+  // a pane attached from another machine has no session here, and without tmux there is nothing to open
+  if (!command || s.remote || s.profile === "attach" || !s.tmuxName || !mine(s)) return false;
+  const event = { session: s.tmuxName, tmux_socket: S.settings.tmuxSocket || "", kind, label: s.name.slice(0, 60), ...(detail ? { detail: detail.slice(0, 120) } : {}), at: Math.floor(Date.now() / 1000) };
+  invoke("attention_emit", { command, event }).catch(() => {});
+  return true;
+}
+/** The session stopped needing the user (prompt gone, pane looked at, agent stopped): withdraw the notification. */
+function attentionClear(id: string) {
+  const rt = RT.get(id), s = sess(id);
+  if (!rt?.attnOpen || !s) return;
+  rt.attnOpen = false;
+  attention(s, "cleared");
 }
 
 /** Alt+Shift+Up/Down: previous/next shell prompt. tmux panes use tmux's own OSC 133 support. */
@@ -2163,6 +2187,7 @@ function setFocus(id: string) {
   lastFocus.set(s.workspaceId, id);
   const rt = RT.get(id);
   if (rt) rt.attention = false;
+  attentionClear(id);
   if (VIEW.kind === "main" && S.activeWorkspace !== s.workspaceId) {
     S.activeWorkspace = s.workspaceId;
     zoomedId = undefined;
@@ -3556,6 +3581,7 @@ function settingsDialog() {
     [Object.entries(st.defaultArgs ?? {}).map(([k, v]) => `${k}: ${v.join(" ")}`).join("\n")]) as HTMLTextAreaElement;
   const wpat = h("textarea", { rows: 4, class: "mono", title: "one regex per line, matched against the visible screen" }, [st.waitPatterns.join("\n")]) as HTMLTextAreaElement;
   const ptok = h("input", { value: st.parleyToken, type: "password", placeholder: "box token (empty = what Set up Parley / parley enroll saved)" }) as HTMLInputElement;
+  const attn = h("input", { value: st.attentionCommand || "", placeholder: "off · e.g. tyoreach attention", title: "Run when an agent needs you, finishes a turn or sends a notification, with one JSON event on stdin (session, kind, label, detail). Reach uses it to notify your phone." }) as HTMLInputElement;
   const stagger = h("input", { type: "number", value: String(st.staggerMs) }) as HTMLInputElement;
   const font = h("input", { type: "number", value: String(st.fontSize) }) as HTMLInputElement;
   const sb = h("input", { type: "number", value: String(st.scrollback) }) as HTMLInputElement;
@@ -3566,6 +3592,7 @@ function settingsDialog() {
     row("Backend", be), row("tmux socket", sock), row("Restore on launch", restore), row("Stagger (ms)", stagger),
     row("Parley", h("button", { onclick: () => parleySetupDialog() }, ["Set up Parley…"])),
     row("Parley gateway", pgw), row("Parley token", ptok), row("Parley identity check-in", pcheck),
+    row("Attention command", attn),
     row("New agent default args", dargs),
     row("Needs-you patterns", wpat),
     row("Watch: min interval (s)", wmin), row("Watch: max nudges / hour", wmax), row("Watch prompt", wprompt), row("Font size", font),
@@ -3580,7 +3607,7 @@ function settingsDialog() {
       toast(`invalid JSON: ${e}`);
       return false;
     }
-    Object.assign(st, { backend: be.value, tmuxSocket: sock.value.trim(), restoreOnLaunch: restore.checked, parleyGw: pgw.value.trim(), parleyToken: ptok.value.trim(), parleyCheckin: pcheck.checked,
+    Object.assign(st, { backend: be.value, tmuxSocket: sock.value.trim(), restoreOnLaunch: restore.checked, parleyGw: pgw.value.trim(), parleyToken: ptok.value.trim(), parleyCheckin: pcheck.checked, attentionCommand: attn.value.trim(),
       watchMinSec: Math.max(15, +wmin.value || 60), watchMaxPerHour: Math.max(1, +wmax.value || 12), watchPrompt: wprompt.value.trim() || st.watchPrompt,
       waitPatterns: wpat.value.split("\n").map((x) => x.trim()).filter(Boolean),
       defaultArgs: Object.fromEntries(dargs.value.split("\n").map((l) => l.split(":")).filter((p) => p.length >= 2 && p[0].trim())

@@ -481,6 +481,7 @@ pub fn run() {
             parley::parley_agent_meta,
             parley::parley_say,
             extras::desktop_notify,
+            extras::attention_emit,
             extras::terminator_layouts,
             extras::tmux_prompt_jump,
             extras::session_peek,

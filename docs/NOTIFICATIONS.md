@@ -42,3 +42,23 @@ Codex passes a JSON argument (`type`, `last-assistant-message`), and Tyotor summ
 
 Run `tyotor notify "build finished"` (optionally `--title X`) from any script inside a Tyotor pane.
 When the GUI isn't running, `tyotor notify` falls back to a desktop notification (`notify-send` on Linux).
+
+## Telling another program (session attention)
+
+Settings → **Attention command** (off by default). When set, Tyotor runs it with one JSON event on stdin whenever a
+session needs you, finishes a turn or sends a notification, and again when that is over:
+
+```json
+{"session": "backend-api", "tmux_socket": "tyotor", "kind": "waiting", "label": "backend-api",
+ "detail": "Claude needs your permission to use Bash", "at": 1798444431}
+```
+
+- `kind`: `waiting` (a prompt is on screen, or the agent's hook asks for input), `finished` (a turn ended),
+  `notify` (OSC / bell, kind unknown), `cleared` (the prompt left the screen, you looked at the pane, or the agent stopped).
+- `detail` is optional and can contain conversation text. `session` + `tmux_socket` name the tmux session.
+- At most one event per session per 10 s (`cleared` is not limited). Nothing is sent for panes attached from another
+  machine or panes without tmux. Tyotor never waits for the command.
+- With the window closed, `tyotor notify` (the agent hooks above) sends the event itself; prompt-on-screen detection
+  needs the window.
+
+Reach uses this to notify your phone: set the command to `tyoreach attention`.
