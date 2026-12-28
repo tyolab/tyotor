@@ -43,10 +43,16 @@ pub fn read_env_file(name: &str) -> HashMap<String, String> {
     env
 }
 
-/// gw/token from explicit settings, else the box's `~/.config/parley/hook.env`
-/// (written by `parley enroll`).
-fn creds(gw: Option<String>, token: Option<String>) -> Option<(String, String)> {
+/// What `parley enroll` wrote for this box: `hook.env` (older setups), else `parley.env`
+/// (the file a plain `parley enroll` writes today).
+pub fn hook_env() -> HashMap<String, String> {
     let env = read_env_file("hook.env");
+    if env.contains_key("PARLEY_GW") { env } else { read_env_file("parley.env") }
+}
+
+/// gw/token from explicit settings, else the box's Parley env file (written by `parley enroll`).
+fn creds(gw: Option<String>, token: Option<String>) -> Option<(String, String)> {
+    let env = hook_env();
     let gw = gw.filter(|s| !s.is_empty()).or_else(|| env.get("PARLEY_GW").cloned())?;
     let token = token.filter(|s| !s.is_empty()).or_else(|| env.get("PARLEY_TOKEN").cloned())?;
     Some((gw.trim_end_matches('/').to_string(), token))
@@ -67,7 +73,7 @@ fn get(agent: &ureq::Agent, url: &str, token: &str, handle: &str) -> Result<serd
 pub async fn parley_rooms(handles: Vec<String>, gw: Option<String>, token: Option<String>) -> RoomsSnapshot {
     tauri::async_runtime::spawn_blocking(move || {
         let Some((gw, token)) = creds(gw, token) else {
-            return RoomsSnapshot { error: Some("no Parley credentials (settings or ~/.config/parley/hook.env)".into()), ..Default::default() };
+            return RoomsSnapshot { error: Some("Parley is not set up on this machine".into()), ..Default::default() };
         };
         let http = ureq::AgentBuilder::new().timeout(Duration::from_secs(4)).build();
         let mut snap = RoomsSnapshot { gw: Some(gw.clone()), ..Default::default() };
@@ -133,7 +139,7 @@ pub fn start_push_sidecar() -> Option<std::process::Child> {
     }
     let parley = which("parley")?;
     let exe = std::env::current_exe().ok()?.display().to_string();
-    let hook = read_env_file("hook.env");
+    let hook = hook_env();
     let mut c = std::process::Command::new(parley);
     c.args(["notify", "--all-rooms", "--debounce", "2", "--wake-cmd", &format!("{} poke {{room}}", crate::pty::sh_quote(&exe))]);
     if let Some(b) = hook.get("PARLEY_AGENT").filter(|b| !b.is_empty()) {
@@ -157,7 +163,104 @@ pub fn start_push_sidecar() -> Option<std::process::Child> {
 }
 
 fn which(bin: &str) -> Option<std::path::PathBuf> {
-    std::env::var_os("PATH")?.to_str()?.split(':').map(|d| std::path::Path::new(d).join(bin)).find(|p| p.is_file())
+    let path = std::env::var_os("PATH").and_then(|p| p.into_string().ok()).unwrap_or_default();
+    path.split(':')
+        .map(std::path::PathBuf::from)
+        // a desktop launcher's PATH often lacks the per-user bin folders that pipx / uv / pip install into
+        .chain(dirs::home_dir().into_iter().flat_map(|h| [h.join(".local/bin"), h.join(".cargo/bin")]))
+        .map(|d| d.join(bin))
+        .find(|p| p.is_file())
+}
+
+// ---- first-time setup (the "Set up Parley" dialog)
+
+#[derive(Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct SetupStatus {
+    /// path of the `parley` command, if installed
+    cli: Option<String>,
+    /// this machine has gateway credentials (settings or the env file `parley enroll` writes)
+    configured: bool,
+    gw: Option<String>,
+    /// suggested machine id: the host name
+    box_name: String,
+    /// what "Install" would run, e.g. "pipx install parley-agents"; none = no installer found
+    installer: Option<String>,
+}
+
+fn installer() -> Option<Vec<String>> {
+    let v = |a: &[&str]| Some(a.iter().map(|s| s.to_string()).collect());
+    if let Some(p) = which("pipx") {
+        return v(&[&p.display().to_string(), "install", "parley-agents"]);
+    }
+    if let Some(p) = which("uv") {
+        return v(&[&p.display().to_string(), "tool", "install", "parley-agents"]);
+    }
+    let py = which("python3")?.display().to_string();
+    v(&[&py, "-m", "pip", "install", "--user", "parley-agents"])
+}
+
+fn host_name() -> String {
+    let raw = std::fs::read_to_string("/proc/sys/kernel/hostname")
+        .ok()
+        .or_else(|| std::process::Command::new("hostname").output().ok().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()))
+        .unwrap_or_default();
+    let short = raw.trim().split('.').next().unwrap_or("").to_lowercase();
+    short.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '-' }).collect()
+}
+
+fn run_captured(mut c: std::process::Command) -> Result<String, String> {
+    let out = c.stdin(std::process::Stdio::null()).output().map_err(|e| e.to_string())?;
+    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)).trim().to_string();
+    if out.status.success() { Ok(text) } else { Err(if text.is_empty() { format!("failed ({})", out.status) } else { text }) }
+}
+
+#[tauri::command]
+pub fn parley_setup_status(gw: Option<String>, token: Option<String>) -> SetupStatus {
+    let cr = creds(gw, token);
+    SetupStatus {
+        cli: which("parley").map(|p| p.display().to_string()),
+        configured: cr.is_some(),
+        gw: cr.map(|c| c.0),
+        box_name: host_name(),
+        installer: installer().map(|v| {
+            let mut v = v;
+            v[0] = std::path::Path::new(&v[0]).file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
+            v.join(" ")
+        }),
+    }
+}
+
+/// Install the `parley` command for this user (pipx, else uv, else pip --user).
+#[tauri::command]
+pub async fn parley_install() -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let argv = installer().ok_or("no installer found: install pipx (or uv, or python3 with pip) first")?;
+        let mut c = std::process::Command::new(&argv[0]);
+        c.args(&argv[1..]);
+        let out = run_captured(c)?;
+        if which("parley").is_none() {
+            return Err(format!("{out}\n\nthe install finished but no `parley` command was found in PATH or ~/.local/bin"));
+        }
+        Ok(out)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Enrol this machine at a gateway with its join code (`parley enroll`): writes the env file Tyotor
+/// reads, the Parley tools into Claude Code's config, and Claude Code's Stop hook.
+#[tauri::command]
+pub async fn parley_enroll(gw: String, join_code: String, box_name: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let cli = which("parley").ok_or("the parley command is not installed")?;
+        let mut c = std::process::Command::new(cli);
+        // the join code goes through the environment so it never shows in the process list
+        c.args(["enroll", "--gw", gw.trim().trim_end_matches('/'), "--box", box_name.trim()]).env("PARLEY_JOIN_CODE", join_code.trim());
+        run_captured(c)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 

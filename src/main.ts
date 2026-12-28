@@ -1262,6 +1262,7 @@ function paletteItems(): PItem[] {
   for (const p of S.projects.filter((x) => !x.isDefault))
     items.push({ kind: "project", label: p.name, hint: `${ws(p.workspaceId)?.name ?? ""} · ${p.cwd}`, run: () => { const first = inProject(p.id)[0]; first ? setFocus(first.id) : activate(p.workspaceId); } });
   const act = (label: string, hint: string, run: () => void) => items.push({ kind: "action", label, hint, run });
+  act("Set up Parley", "install it and connect this machine to a gateway", () => parleySetupDialog());
   act("Mission control", "Ctrl+Shift+M — every agent at a glance", () => toggleBoard(true));
   act("Quick terminal (drop-down)", "bind `tyotor --quick` to a global hotkey", () => (VIEW.kind === "main" ? toggleQuick() : emit("ctl", { cmd: "open-window", quick: true })));
   act("Restore all", "start every autostart agent (all windows)", () => (emit("restore-all"), restoreAll()));
@@ -2769,6 +2770,10 @@ function viewToggle() {
 
 /** Room-centric view: room → deck agents in it (and intended-but-missing ones). */
 function roomsView(): HTMLElement[] {
+  if (!ROOMS.ok && /not set up/.test(ROOMS.error || "")) return [
+    h("p", { class: "hint" }, ["Rooms come from Parley, the messaging layer agents use to talk to each other. It is optional and not set up on this machine yet."]),
+    h("button", { onclick: () => parleySetupDialog() }, ["Set up Parley…"]),
+  ];
   if (!ROOMS.ok) return [h("p", { class: "hint" }, [ROOMS.error ? `Parley: ${ROOMS.error}` : "loading Parley rooms…"])];
   const convs = new Set<string>();
   for (const s of S.sessions) [...s.rooms, ...actualRooms(s).map((r) => r.conv)].forEach((c) => convs.add(c));
@@ -3542,7 +3547,7 @@ function settingsDialog() {
   const be = h("select", {}, ["tmux", "pty"].map((b) => h("option", { value: b, selected: st.backend === b }, [b === "tmux" ? "tmux (agents survive app restart; ssh attach)" : "direct pty"]))) as HTMLSelectElement;
   const sock = h("input", { value: st.tmuxSocket, placeholder: "tmux -L socket (empty = your default server)" }) as HTMLInputElement;
   const restore = h("input", { type: "checkbox", checked: st.restoreOnLaunch }) as HTMLInputElement;
-  const pgw = h("input", { value: st.parleyGw, placeholder: "Parley gateway (empty = ~/.config/parley/hook.env)" }) as HTMLInputElement;
+  const pgw = h("input", { value: st.parleyGw, placeholder: "Parley gateway (empty = what Set up Parley / parley enroll saved)" }) as HTMLInputElement;
   const pcheck = h("input", { type: "checkbox", checked: !!st.parleyCheckin, title: "Before an agent starts, claim its stable id from Parley (lease) and run it under the handle Parley returns. Needs Parley >= 0.3.1." }) as HTMLInputElement;
   const wmin = h("input", { type: "number", value: String(st.watchMinSec) }) as HTMLInputElement;
   const wmax = h("input", { type: "number", value: String(st.watchMaxPerHour) }) as HTMLInputElement;
@@ -3550,7 +3555,7 @@ function settingsDialog() {
   const dargs = h("textarea", { rows: 2, class: "mono", title: "one line per agent type: profile: args" },
     [Object.entries(st.defaultArgs ?? {}).map(([k, v]) => `${k}: ${v.join(" ")}`).join("\n")]) as HTMLTextAreaElement;
   const wpat = h("textarea", { rows: 4, class: "mono", title: "one regex per line, matched against the visible screen" }, [st.waitPatterns.join("\n")]) as HTMLTextAreaElement;
-  const ptok = h("input", { value: st.parleyToken, type: "password", placeholder: "box token (empty = hook.env)" }) as HTMLInputElement;
+  const ptok = h("input", { value: st.parleyToken, type: "password", placeholder: "box token (empty = what Set up Parley / parley enroll saved)" }) as HTMLInputElement;
   const stagger = h("input", { type: "number", value: String(st.staggerMs) }) as HTMLInputElement;
   const font = h("input", { type: "number", value: String(st.fontSize) }) as HTMLInputElement;
   const sb = h("input", { type: "number", value: String(st.scrollback) }) as HTMLInputElement;
@@ -3559,6 +3564,7 @@ function settingsDialog() {
   const row = (l: string, el: HTMLElement) => h("label", { class: "fr" }, [h("span", {}, [l]), el]);
   modal("Settings", [
     row("Backend", be), row("tmux socket", sock), row("Restore on launch", restore), row("Stagger (ms)", stagger),
+    row("Parley", h("button", { onclick: () => parleySetupDialog() }, ["Set up Parley…"])),
     row("Parley gateway", pgw), row("Parley token", ptok), row("Parley identity check-in", pcheck),
     row("New agent default args", dargs),
     row("Needs-you patterns", wpat),
@@ -3585,6 +3591,74 @@ function settingsDialog() {
     renderAll();
     return true;
   });
+}
+
+// ---------------------------------------------------------------- Parley setup
+
+interface ParleySetup { cli?: string; configured: boolean; gw?: string; boxName: string; installer?: string }
+
+/** Install the parley command and connect this machine to a gateway, without leaving Tyotor. */
+function parleySetupDialog() {
+  const body = h("div", { class: "psetup" });
+  const out = h("pre", { class: "psetup-out" });
+  const say = (t: string, bad = false) => ((out.textContent = t), out.classList.toggle("bad", bad), (out.style.display = t ? "" : "none"));
+  say("");
+  const gw = h("input", { placeholder: "gateway address, e.g. http://192.168.1.10:8790" }) as HTMLInputElement;
+  const code = h("input", { type: "password", placeholder: "join code (from whoever runs the gateway)" }) as HTMLInputElement;
+  const bx = h("input", { placeholder: "this machine's name on Parley" }) as HTMLInputElement;
+  const row = (l: string, el: HTMLElement) => h("label", { class: "fr" }, [h("span", {}, [l]), el]);
+  const busy = (b: HTMLButtonElement, label: string) => ((b.disabled = true), (b.textContent = label));
+  const render = async () => {
+    const st = await invoke<ParleySetup>("parley_setup_status", parleyAuth());
+    if (!bx.value) bx.value = st.boxName;
+    const install = h("button", { class: "primary" }, [`Install (${st.installer})`]) as HTMLButtonElement;
+    install.onclick = async () => {
+      busy(install, "Installing…");
+      say("installing parley-agents, this can take a minute…");
+      try { say(await invoke<string>("parley_install")); } catch (e) { say(String(e), true); }
+      render();
+    };
+    const connect = h("button", { class: "primary", disabled: !st.cli }, ["Connect"]) as HTMLButtonElement;
+    connect.onclick = async () => {
+      if (!/^https?:\/\/\S+$/.test(gw.value.trim())) return say("The gateway address must start with http:// or https://", true);
+      if (!code.value.trim() || !bx.value.trim()) return say("Fill in the join code and the machine name.", true);
+      busy(connect, "Connecting…");
+      try {
+        // parley's own "next: set a per-session handle" advice does not apply here: Tyotor gives each agent its handle
+        say((await invoke<string>("parley_enroll", { gw: gw.value, joinCode: code.value, boxName: bx.value })).replace(/\n\s*next:[\s\S]*$/, "") + "\n\nTyotor gives each agent its own Parley handle. Restart running agents so they pick Parley up.");
+        code.value = "";
+        refreshRoomsSoon();
+      } catch (e) { say(String(e), true); }
+      render();
+    };
+    body.replaceChildren(
+      h("p", { class: "hint" }, ["Parley lets your agents talk to each other in named rooms, across machines. It is optional: Tyotor works without it, only the room features stay empty."]),
+      h("h4", {}, ["1 · The parley command"]),
+      st.cli ? h("p", { class: "ok" }, [`✓ installed: ${st.cli.replace(HOME, "~")}`])
+        : st.installer ? h("div", { class: "psetup-row" }, [h("span", {}, ["✗ not installed"]), install])
+        : h("p", { class: "bad" }, ["✗ not installed, and no installer found. Install pipx (or uv, or python3 with pip), then open this again."]),
+      h("h4", {}, ["2 · Connect this machine to a gateway"]),
+      ...(st.configured ? [h("p", { class: "ok" }, [`✓ connected: ${st.gw}`]), h("p", { class: "hint" }, ["To connect to a different gateway, fill this in again."])] : []),
+      row("Gateway", gw), row("Join code", code), row("Machine name", bx),
+      h("div", { class: "psetup-row" }, [h("span", { class: "hint" }, [st.cli ? "" : "install the parley command first"]), connect]),
+      h("p", { class: "hint" }, ["No gateway yet? On a machine that stays on, install parley-agents and run:  PARLEY_JOIN_CODE=<a code you pick> parley serve --host 0.0.0.0 --token <an admin secret>  Then use http://<that machine>:8790 and the same code here."]),
+      h("p", { class: "hint" }, ["Connecting adds the Parley tools and a Stop hook to Claude Code's settings for this user. Agents that are already running pick Parley up after a restart. Other agent types (Codex and so on) need the Parley MCP server added to their own config."]),
+      out,
+    );
+  };
+  modal("Set up Parley", [body], () => true, "Close");
+  document.querySelector(".modal-wrap:last-child .modal-foot button:not(.primary)")?.remove(); // one way out is enough
+  render();
+}
+
+/** First run on a machine without Parley: offer the setup once, never again by itself. */
+async function parleyFirstRun() {
+  if (VIEW.kind !== "main" || S.settings.parleySetupSeen) return;
+  const st = await invoke<ParleySetup>("parley_setup_status", parleyAuth()).catch(() => undefined);
+  if (!st || st.configured) return;
+  S.settings.parleySetupSeen = true;
+  save();
+  if (!document.querySelector(".modal-wrap")) parleySetupDialog();
 }
 
 // ---------------------------------------------------------------- keys
@@ -3725,4 +3799,5 @@ addEventListener("resize", () => renderToolbar());
   handleOpenWindow(await invoke<OpenReq>("launch_request"), true);
   const first = activeTab()?.sessions[0];
   if (first) setFocus(first.id);
+  parleyFirstRun();
 })();

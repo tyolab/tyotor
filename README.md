@@ -41,6 +41,14 @@ More screenshots (a demo deck; the running panes are plain shells standing in fo
 
 Docs: [requirements](docs/REQUIREMENTS.md) · [design & architecture](docs/ARCHITECTURE.md) · [roadmap](docs/ROADMAP.md) · [handover](docs/HANDOVER.md)
 
+## Parley (optional)
+
+Rooms, watch and the Join / Say bar use [Parley](https://github.com/tyolab/parley). Tyotor works without it.
+On a machine where Parley is not set up, Tyotor offers **Set up Parley** once at first start (later: Settings,
+the Rooms view or the command palette). It installs the `parley` command (pipx, uv or pip) and connects the
+machine to a gateway with a join code (`parley enroll`). No gateway yet? On a machine that stays on:
+`PARLEY_JOIN_CODE=<code> parley serve --host 0.0.0.0 --token <admin secret>`.
+
 ## Dev
 
 ```bash

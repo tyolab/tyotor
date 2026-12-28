@@ -188,11 +188,13 @@ export interface Settings {
   restoreOnLaunch: boolean;
   staggerMs: number;
   joinTemplate: string;
-  /** Parley gateway + box token; empty = read ~/.config/parley/hook.env */
+  /** Parley gateway + box token; empty = read the env file `parley enroll` wrote (~/.config/parley/) */
   parleyGw: string;
   parleyToken: string;
   /** claim each agent's identity from Parley (check-in/lease) before starting it */
   parleyCheckin?: boolean;
+  /** the first-run "Set up Parley" dialog was shown once (it is not pushed again) */
+  parleySetupSeen?: boolean;
   /** typed into an idle agent when a watched room has unread; {rooms} {name} {agent} */
   watchPrompt: string;
   /** minimum seconds between two nudges to the same agent (doubles while unread isn't consumed) */
