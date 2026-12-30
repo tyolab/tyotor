@@ -1324,6 +1324,7 @@ function paletteItems(): PItem[] {
     act(`Hibernate ${f.name}`, "free its memory", () => hibernate(f));
     act(`${f.watch?.on ? "Stop watching" : "Watch"} rooms: ${f.name}`, "", () => setWatch(f, !f.watch?.on));
     act(`Edit ${f.name}…`, "rename, rooms, job", () => editSession(f));
+    if (canSide(f) && !f.remote && !f.worktree) act(`✎ Review changes of ${f.name}…`, "uncommitted diff, line notes sent back as one prompt", () => reviewDialog(f));
     if (f.worktree) act(`⎇ Worktree of ${f.name}: diff / merge…`, `${f.worktree.branch} → ${f.worktree.base}`, () => worktreeDialog(f));
     act(f.record ? `⏹ Stop recording ${f.name}` : `⏺ Record ${f.name}`, "everything the pane prints, as asciicast files (tyotor play)", () => toggleRecord(f));
     act(`⑂ Fork ${f.name}…`, "a sibling agent that starts from this conversation", () => forkSession(f));
@@ -2740,10 +2741,124 @@ function toggleRecord(s: Session) {
 
 interface WtStatus { exists: boolean; dirty: string; ahead: number; behind: number; log: string; stat: string; diff: string; truncated: boolean; repoBranch: string; repoDirty: boolean }
 
-function diffView(diff: string): HTMLElement {
+// Review notes: click a line of the diff, write a note; all notes go to the agent as one prompt.
+interface RNote { file: string; line: number; side: string; code: string; text: string }
+const NOTES = new Map<string, RNote[]>(); // session id → notes not sent yet (memory only)
+
+function notesPrompt(notes: RNote[]): string {
+  const sorted = [...notes].sort((x, y) => x.file.localeCompare(y.file) || x.line - y.line);
+  return `Review notes on your changes (${sorted.length}):\n\n` + sorted.map((n, i) => `${i + 1}. ${n.file}:${n.line}${n.side === "-" ? " (removed line)" : ""}  \`${n.code.trim().slice(0, 160)}\`\n   ${n.text.replace(/\n/g, "\n   ")}`).join("\n\n") + "\n\nPlease address each note.";
+}
+
+/** The diff with clickable lines and the notes bar. `done` runs after the notes were sent. */
+function reviewView(s: Session, diff: string, done?: () => void): HTMLElement {
+  const notes = NOTES.get(s.id) ?? [];
+  NOTES.set(s.id, notes);
   const lines = diff.split("\n");
-  const cls = (l: string) => (l.startsWith("+++") || l.startsWith("---") || l.startsWith("diff ") ? "df" : l.startsWith("@@") ? "dh" : l.startsWith("+") ? "da" : l.startsWith("-") ? "dd" : "");
-  return h("pre", { class: "diff mono" }, [...lines.slice(0, 4000).map((l) => h("span", { class: cls(l) }, [l + "\n"])), lines.length > 4000 ? `… ${lines.length - 4000} more lines (Copy diff has all of it)` : ""]);
+  const pre = h("pre", { class: "diff mono review" });
+  const bar = h("div", { class: "fr rbar" });
+  const files = h("div", { class: "rfiles" });
+  const key = (f: string, l: number, sd: string) => `${f}\n${l}\n${sd}`;
+  const rows = new Map<string, HTMLElement>();
+  const paintBar = () => {
+    const n = notes.length;
+    bar.replaceChildren(
+      h("span", { class: "hint" }, [n ? `${n} note${n === 1 ? "" : "s"}` : "Click a line to leave a note for the agent."]),
+      h("button", { class: n ? "primary" : "", disabled: !n, title: "types all notes into the agent as one prompt and presses Enter", onclick: async () => {
+        if (!RT.get(s.id)?.running) return toast(`${s.name} is not running: start it first (the notes are kept)`);
+        // as a paste, so a TUI takes the line breaks as text and not as Enter
+        const text = notesPrompt(notes).replace(/\n/g, "\r");
+        await typeInto(s, RT.get(s.id)?.term?.modes.bracketedPasteMode ? `\x1b[200~${text}\x1b[201~` : text, true);
+        notes.length = 0;
+        toast(`notes sent to ${s.name}`);
+        document.querySelector(".modal-wrap:last-child")?.remove();
+        done?.();
+      } }, [`Send to ${s.name}`]),
+      h("button", { disabled: !n, onclick: () => (copyText(notesPrompt(notes)), toast("notes copied")) }, ["Copy notes"]),
+      h("button", { disabled: !n, onclick: () => { notes.length = 0; pre.querySelectorAll(".rnote").forEach((x) => x.remove()); paintBar(); } }, ["Clear notes"]),
+    );
+  };
+  const show = (n: RNote) => {
+    const row = rows.get(key(n.file, n.line, n.side));
+    if (!row) return;
+    const el = h("span", { class: "rnote", title: "click to edit", onclick: (e: MouseEvent) => (e.stopPropagation(), el.remove(), edit(row, n.file, n.line, n.side, row.dataset.code || "")) }, [`✎ ${n.text}\n`]);
+    row.after(el);
+  };
+  const edit = (row: HTMLElement, file: string, line: number, side: string, code: string) => {
+    pre.querySelector(".redit")?.remove();
+    const at = notes.findIndex((n) => n.file === file && n.line === line && n.side === side);
+    const ta = h("textarea", { rows: 2, placeholder: `note on ${file}:${line} — Ctrl+Enter saves, Esc cancels` }) as HTMLTextAreaElement;
+    ta.value = at >= 0 ? notes[at].text : "";
+    const close = () => { box.remove(); if (at >= 0 && notes[at]) show(notes[at]); };
+    const saveNote = () => {
+      const text = ta.value.trim();
+      if (at >= 0) notes.splice(at, 1);
+      box.remove();
+      if (text) { const n = { file, line, side, code, text }; notes.push(n); show(n); }
+      paintBar();
+    };
+    ta.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && e.ctrlKey) { e.preventDefault(); e.stopPropagation(); saveNote(); }
+      else if (e.key === "Escape") { e.stopPropagation(); close(); }
+    });
+    const box = h("span", { class: "redit" }, [ta, h("span", { class: "fr" }, [h("button", { class: "primary", onclick: saveNote }, ["Save note"]), h("button", { onclick: close }, ["Cancel"]), at >= 0 ? h("button", { onclick: () => { notes.splice(at, 1); box.remove(); paintBar(); } }, ["Delete"]) : ""])]);
+    row.after(box);
+    ta.focus();
+  };
+  let file = "", oldN = 0, newN = 0, inHunk = false, shown = 0;
+  const fileNames: string[] = [];
+  for (const l of lines) {
+    if (shown++ >= 4000) { pre.append(`… ${lines.length - 4000} more lines (Copy diff has all of it)`); break; }
+    if (l.startsWith("diff ")) inHunk = false;
+    if (!inHunk || l.startsWith("@@")) {
+      const m = /^@@ -(\d+)(?:,\d+)? \+(\d+)/.exec(l);
+      if (m) { oldN = +m[1]; newN = +m[2]; inHunk = true; }
+      else if (l.startsWith("+++ ") && l !== "+++ /dev/null") file = l.slice(4).replace(/^b\//, "");
+      else if (l.startsWith("--- ") && l !== "--- /dev/null") file = l.slice(4).replace(/^a\//, "");
+      const head = h("span", { class: m ? "dh" : "df" }, [l + "\n"]);
+      const d = l.startsWith("diff ") ? / b\/(.+)$/.exec(l) : null;
+      if (d) { file = d[1]; head.dataset.file = "1"; fileNames.push(file); }
+      pre.append(head);
+      continue;
+    }
+    if (l.startsWith("\\")) { pre.append(h("span", { class: "df" }, [l + "\n"])); continue; }
+    const side = l[0] === "+" ? "+" : l[0] === "-" ? "-" : " ";
+    const line = side === "-" ? oldN : newN;
+    if (side !== "+") oldN++;
+    if (side !== "-") newN++;
+    const f = file;
+    const row = h("span", { class: `cl ${side === "+" ? "da" : side === "-" ? "dd" : ""}`, onclick: () => { if (!String(getSelection())) edit(row, f, line, side, l.slice(1)); } }, [h("i", { class: "ln" }, [String(line).padStart(5) + " "]), l + "\n"]);
+    row.dataset.code = l.slice(1);
+    rows.set(key(f, line, side), row);
+    pre.append(row);
+  }
+  if (fileNames.length > 1) files.replaceChildren(...fileNames.map((f, i) => h("a", { class: "chip", onclick: () => (pre.querySelectorAll("[data-file]")[i] as HTMLElement | undefined)?.scrollIntoView({ block: "start" }) }, [f])));
+  for (const n of notes) show(n);
+  paintBar();
+  return h("div", {}, [bar, files, pre]);
+}
+
+/** Uncommitted changes in the folder an agent works in, with notes for the agent. */
+async function reviewDialog(s: Session) {
+  if (s.worktree) return worktreeDialog(s);
+  if (s.remote) return toast("review works for agents on this machine only");
+  const body = h("div", { class: "wt" }, ["reading…"]);
+  const load = async () => {
+    const c = await invoke<{ repo: boolean; branch: string; dirty: string; diff: string; truncated: boolean }>("git_changes", { cwd: s.cwd });
+    if (!c.repo) return body.replaceChildren(h("p", { class: "hint" }, [`${s.cwd.replace(HOME, "~")} is not in a git repository.`]));
+    const nd = c.dirty ? c.dirty.split("\n").length : 0;
+    body.replaceChildren(
+      h("p", { class: "hint" }, [h("b", {}, [c.branch]), ` · ${nd ? `${nd} uncommitted file${nd === 1 ? "" : "s"}` : "nothing uncommitted"} · ${s.cwd.replace(HOME, "~")}`]),
+      h("div", { class: "fr" }, [h("button", { onclick: load }, ["↻ Refresh"]), h("button", { disabled: !c.diff, onclick: () => (copyText(c.diff), toast("diff copied")) }, ["Copy diff"])]),
+      c.dirty ? h("pre", { class: "mono wt-log" }, [c.dirty]) : "",
+      c.diff ? reviewView(s, c.diff) : h("p", { class: "hint" }, ["No uncommitted changes. Work the agent already committed is not shown here."]),
+      c.truncated ? h("p", { class: "hint" }, ["diff cut at 300 kB"]) : "",
+    );
+  };
+  modal(`✎ ${s.name} — review changes`, [body], () => true, "Close");
+  document.querySelector(".modal-wrap:last-child .modal")?.classList.add("wide");
+  document.querySelector(".modal-wrap:last-child .modal-foot button:not(.primary)")?.remove();
+  load();
 }
 
 async function worktreeDialog(s: Session) {
@@ -2776,7 +2891,7 @@ async function worktreeDialog(s: Session) {
       st.log ? h("pre", { class: "mono wt-log" }, [st.log]) : "",
       st.dirty ? h("pre", { class: "mono wt-log" }, [`uncommitted:\n${st.dirty}`]) : "",
       st.stat ? h("pre", { class: "mono wt-log" }, [st.stat]) : "",
-      st.diff ? diffView(st.diff) : h("p", { class: "hint" }, ["no changes against the base yet"]),
+      st.diff ? reviewView(s, st.diff) : h("p", { class: "hint" }, ["no changes against the base yet"]),
       st.truncated ? h("p", { class: "hint" }, ["diff cut at 300 kB"]) : "",
     );
   };
@@ -3384,7 +3499,7 @@ function sessMenu(e: MouseEvent, s: Session) {
     ...(projectsIn(s.workspaceId).length > 1 ? [["Move to project", projectsIn(s.workspaceId).filter((p) => p.id !== s.projectId).map((p) => [p.name, () => { s.projectId = p.id; save(); renderSidebar(); }] as MenuItem)] as MenuItem] : []),
     ...(S.workspaces.length > 1 ? [["Move to tab", S.workspaces.filter((w) => w.id !== s.workspaceId).map((w) => [w.name, () => { moveTo(s, w.id); save(); renderAll(); }] as MenuItem)] as MenuItem] : []),
     ...(s.sessionId && S.profiles.find((x) => x.id === s.profile)?.forkArgs?.length ? [["⑂ Fork conversation…", () => forkSession(s)] as [string, () => void]] : []),
-    ...(s.worktree ? [["⎇ Worktree: diff / merge…", () => worktreeDialog(s)] as [string, () => void]] : []),
+    ...(s.worktree ? [["⎇ Worktree: diff / merge…", () => worktreeDialog(s)] as [string, () => void]] : canSide(s) && !s.remote ? [["✎ Review changes…", () => reviewDialog(s)] as [string, () => void]] : []),
     ...(s.profile !== "attach" ? [[s.record ? "⏹ Stop recording" : "⏺ Record session", () => toggleRecord(s)] as [string, () => void]] : []),
     ["Copy session id", () => copyText(s.sessionId || "")],
     ["-", () => {}],

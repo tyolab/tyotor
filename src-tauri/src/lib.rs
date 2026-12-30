@@ -500,6 +500,7 @@ pub fn run() {
             remote::remote_list,
             remote::remote_transports,
             worktree::git_info,
+            worktree::git_changes,
             worktree::worktree_add,
             worktree::worktree_status,
             worktree::worktree_merge,

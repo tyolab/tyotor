@@ -144,6 +144,59 @@ pub fn remove(repo: &str, path: &str) -> Result<(), String> {
     git(repo, &["worktree", "remove", path]).map(|_| ())
 }
 
+#[derive(Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct Changes {
+    pub repo: bool,
+    pub branch: String,
+    /// `git status --short`
+    pub dirty: String,
+    /// uncommitted changes against HEAD, new (untracked) text files included
+    pub diff: String,
+    pub truncated: bool,
+}
+
+/// What is uncommitted in the folder an agent works in, for the review panel. Read-only:
+/// the index is not touched (untracked files are diffed against /dev/null one by one).
+pub fn changes(cwd: &str) -> Changes {
+    let Ok(top) = git(cwd, &["rev-parse", "--show-toplevel"]) else { return Changes::default() };
+    const CAP: usize = 300_000;
+    let mut diff = git(&top, &["diff", "--no-color", "HEAD"]).or_else(|_| git(&top, &["diff", "--no-color"])).unwrap_or_default();
+    let untracked = git(&top, &["ls-files", "--others", "--exclude-standard"]).unwrap_or_default();
+    for f in untracked.lines().take(40) {
+        if diff.len() > CAP {
+            break;
+        }
+        if std::fs::metadata(Path::new(&top).join(f)).map(|m| m.len() > 100_000).unwrap_or(true) {
+            continue;
+        }
+        // exits 1 when the files differ, which is always: take stdout whatever the status
+        if let Ok(o) = Command::new("git").arg("-C").arg(&top).args(["diff", "--no-color", "--no-index", "--", "/dev/null", f]).output() {
+            let d = String::from_utf8_lossy(&o.stdout);
+            if !d.contains("\nBinary files ") && !d.is_empty() {
+                if !diff.is_empty() {
+                    diff.push('\n');
+                }
+                diff.push_str(d.trim_end());
+            }
+        }
+    }
+    let truncated = diff.len() > CAP;
+    if truncated {
+        let mut cut = CAP;
+        while !diff.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        diff.truncate(cut);
+    }
+    Changes { repo: true, branch: git(&top, &["rev-parse", "--abbrev-ref", "HEAD"]).unwrap_or_default(), dirty: git(&top, &["status", "--short"]).unwrap_or_default(), diff, truncated }
+}
+
+#[tauri::command]
+pub async fn git_changes(cwd: String) -> Changes {
+    tauri::async_runtime::spawn_blocking(move || changes(&cwd)).await.unwrap_or_default()
+}
+
 #[tauri::command]
 pub async fn git_info(cwd: String) -> GitInfo {
     tauri::async_runtime::spawn_blocking(move || info(&cwd)).await.unwrap_or_default()
@@ -209,6 +262,16 @@ mod tests {
         merge(&r, &a.branch, "main").unwrap();
         assert_eq!(std::fs::read_to_string(repo.join("a.txt")).unwrap(), "one\ntwo\n");
         assert!(merge(&r, &a.branch, "other").unwrap_err().contains("not 'other'"));
+
+        // review panel: uncommitted edit + a new file, index untouched
+        std::fs::write(repo.join("a.txt"), "one\ntwo\nthree\n").unwrap();
+        std::fs::write(repo.join("new.txt"), "hello\n").unwrap();
+        let c = changes(&r);
+        assert!(c.repo && c.branch == "main" && c.diff.contains("+three") && c.diff.contains("+hello") && c.diff.contains("b/new.txt"));
+        assert!(g(&["status", "--short"]).contains("?? new.txt"));
+        assert!(!changes(tmp.to_str().unwrap()).repo);
+        g(&["checkout", "-q", "a.txt"]);
+        std::fs::remove_file(repo.join("new.txt")).unwrap();
 
         remove(&r, &a.path).unwrap();
         assert!(!Path::new(&a.path).exists() && !status(&r, &a.path, &a.branch, "main").exists);

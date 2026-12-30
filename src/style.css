@@ -311,6 +311,11 @@ body.tabview #stabs { display: flex; align-items: stretch; }
 .chip.wtc { border: 1px solid var(--line); color: var(--focus); cursor: pointer; }
 .wt-log { margin: 6px 0; padding: 6px 8px; background: var(--panel2); border-radius: 6px; font-size: 12px; white-space: pre-wrap; max-height: 140px; overflow: auto; }
 .diff { margin: 6px 0; padding: 8px; background: #0a0d12; border: 1px solid var(--line); border-radius: 6px; font-size: 12px; max-height: 46vh; overflow: auto; white-space: pre; user-select: text; }
+.diff.review .cl { cursor: pointer; display: block; } .diff.review .cl:hover { background: #ffffff10; }
+.diff .ln { color: var(--dim); font-style: normal; user-select: none; }
+.diff .rnote { display: block; margin: 2px 0 4px 48px; padding: 3px 8px; border-left: 2px solid var(--busy); background: #f0b45a14; color: var(--fg); white-space: pre-wrap; cursor: pointer; font-family: inherit; }
+.diff .redit { display: block; margin: 4px 0 6px 48px; white-space: normal; } .diff .redit textarea { width: min(640px, 90%); display: block; margin-bottom: 4px; }
+.rbar { align-items: center; margin-top: 6px; } .rbar .hint { flex: none; margin: 0; } .rfiles { display: flex; flex-wrap: wrap; gap: 4px; margin: 4px 0; } .rfiles .chip { cursor: pointer; border: 1px solid var(--line); }
 .diff .da { color: #7ee2a8; } .diff .dd { color: #f08a8a; } .diff .dh { color: var(--focus); } .diff .df { color: var(--dim); }
 
 /* drop-down quick terminal: no sidebar, no floating toolbar (Ctrl+Shift+B brings the sidebar back) */
