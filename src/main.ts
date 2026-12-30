@@ -1007,7 +1007,7 @@ listen<LiveAgent[]>("agent-info", (ev) => {
     const was = rt.status;
     const st = rt.live?.status;
     rt.status = rt.waiting ? "waiting" : st === "busy" || st === "idle" ? st : Date.now() - rt.lastOut < 2500 ? "busy" : "idle";
-    if (was === "busy" && rt.status === "idle" && id !== focusedId) rt.attention = true;
+    if (was === "busy" && rt.status === "idle" && id !== focusedId) (rt.attention = true), finishedUnseen(id);
     if (was !== rt.status) {
       dirty = true;
       rt.idleSince = Date.now();
@@ -1032,7 +1032,7 @@ setInterval(() => {
     if (!rt.running || rt.live?.status) continue;
     const st = Date.now() - rt.lastOut < 2500 ? "busy" : "idle";
     if (st !== rt.status) {
-      if (rt.status === "busy" && st === "idle" && id !== focusedId) rt.attention = true;
+      if (rt.status === "busy" && st === "idle" && id !== focusedId) (rt.attention = true), finishedUnseen(id);
       const was = rt.status;
       rt.status = st;
       rt.idleSince = Date.now();
@@ -1652,19 +1652,25 @@ function triggersDialog() {
 // ---------------------------------------------------------------- notifications & prompt jumps
 
 /** An agent says "done / needs input" (OSC 9/777/99, bell, or `tyotor notify` from a hook). */
+/** An agent went from working to idle while you were elsewhere: one inbox row with its last line. */
+function finishedUnseen(id: string) {
+  const s = sess(id);
+  if (s) inboxAdd(s, "finished");
+}
+
 function notifyPane(s: Session, title: string, body: string, kind: string) {
   const rt = RT.get(s.id);
   if (!rt) return;
   const looking = document.hasFocus() && focusedId === s.id;
-  if (!looking) rt.attention = true;
+  const k = /waiting|notification/i.test(kind) ? "waiting" : /stop|idle|agent-turn-complete/i.test(kind) ? "finished" : "notify";
+  if (!looking) (rt.attention = true), kind !== "bell" && inboxAdd(s, k, body === kind || k === "finished" ? undefined : body);
   // hook events that mean "turn finished" also make the agent idle immediately (helps watch)
   if (/stop|idle|agent-turn-complete/i.test(kind) && rt.running && !rt.live?.status) (rt.status = "idle"), (rt.idleSince = Date.now());
   renderSidebar();
   renderHeads();
-  if (looking || Date.now() - rt.lastNotify < 10000) return;
+  if (looking || Date.now() - rt.lastNotify < 10000 || proj(s.projectId)?.mute) return;
   rt.lastNotify = Date.now();
   if (kind !== "bell") invoke("desktop_notify", { title: `${title} · ${ws(s.workspaceId)?.name ?? ""}`, body }).catch(() => {});
-  const k = /waiting|notification/i.test(kind) ? "waiting" : /stop|idle|agent-turn-complete/i.test(kind) ? "finished" : "notify";
   if (attention(s, k, body === kind ? undefined : body) && k !== "finished") rt.attnOpen = true;
 }
 
@@ -1685,6 +1691,79 @@ function attentionClear(id: string) {
   rt.attnOpen = false;
   attention(s, "cleared");
 }
+
+// ---------------------------------------------------------------- inbox (Ctrl+Shift+I): what happened while you were elsewhere
+
+interface InboxItem { id: string; sid: string; kind: "waiting" | "finished" | "notify"; text: string; at: number; read: boolean }
+/** newest first; this window's agents only, kept in memory (a restart empties it) */
+let INBOX: InboxItem[] = [];
+let inboxOpen = false, inboxAll = false;
+const inboxEl = h("div", { class: "inbox-wrap" });
+const inboxUnread = () => INBOX.filter((i) => !i.read).length;
+
+function inboxAdd(s: Session, kind: InboxItem["kind"], text?: string) {
+  if (s.profile === "shell") return;
+  const rt = RT.get(s.id);
+  // one unread row per agent: a newer event replaces it, but "finished" never hides a question still on screen
+  const cur = INBOX.find((i) => i.sid === s.id && !i.read);
+  if (cur && cur.kind === "waiting" && kind === "finished" && rt?.waiting) return;
+  const item: InboxItem = cur ?? { id: uid("in"), sid: s.id, kind, text: "", at: 0, read: false };
+  Object.assign(item, { kind, text: (text || (rt?.term ? lastSaid(rt) : "")).slice(0, 200), at: Date.now() });
+  INBOX = [item, ...INBOX.filter((i) => i !== item)].slice(0, 200);
+  inboxChanged();
+  // a finished turn: show the agent's own last reply once its transcript has it
+  if (kind === "finished" && !text && s.sessionId)
+    setTimeout(() => invoke<string | null>("session_last_reply", { sessionId: s.sessionId }).then((r) => { if (r && item.kind === "finished") (item.text = r.slice(0, 200)), inboxChanged(); }).catch(() => {}), 1500);
+}
+/** Last line on screen that says something (not an empty shell prompt or an input box). */
+function lastSaid(rt: Runtime): string {
+  const lines = screenText(rt).split("\n").map((x) => x.trim()).filter((x) => x && !/^[─━═╭╮╰╯│┃\-\s]+$/.test(x) && !/^\S*[$#>❯%]$/.test(x) && !/^[>❯│]\s*$/.test(x));
+  return (lines[lines.length - 1] ?? "").slice(0, 160);
+}
+function inboxRead(sid: string) {
+  let n = 0;
+  for (const i of INBOX) if (i.sid === sid && !i.read) (i.read = true), n++;
+  if (n) inboxChanged();
+}
+function inboxChanged() {
+  const b = document.querySelector(".inbox-btn");
+  const n = inboxUnread();
+  if (b) (b.textContent = n ? `✉ ${n}` : "✉"), b.classList.toggle("on", n > 0);
+  if (inboxOpen) renderInbox();
+}
+function toggleInbox(on = !inboxOpen) {
+  inboxOpen = on;
+  if (on) document.body.appendChild(inboxEl), renderInbox(), inboxEl.focus();
+  else inboxEl.remove(), RT.get(focusedId || "")?.term?.focus();
+}
+const ago = (at: number) => { const m = Math.floor((Date.now() - at) / 60000); return m < 1 ? "now" : m < 60 ? `${m}m` : m < 1440 ? `${Math.floor(m / 60)}h` : `${Math.floor(m / 1440)}d`; };
+function renderInbox() {
+  const rows = INBOX.filter((i) => (inboxAll || !i.read) && sess(i.sid));
+  const label = { waiting: "needs you", finished: "finished", notify: "notice" };
+  inboxEl.tabIndex = -1;
+  inboxEl.replaceChildren(h("div", { class: "inbox", onmousedown: (e: MouseEvent) => e.stopPropagation() }, [
+    h("div", { class: "inbox-head" }, [
+      h("b", {}, ["Inbox"]),
+      h("button", { class: inboxAll ? "" : "sel", onclick: () => ((inboxAll = false), renderInbox()) }, [`Unread ${inboxUnread() || ""}`]),
+      h("button", { class: inboxAll ? "sel" : "", onclick: () => ((inboxAll = true), renderInbox()) }, ["All"]),
+      h("span", { class: "sp" }),
+      h("button", { onclick: () => { for (const i of INBOX) { i.read = true; const rt = RT.get(i.sid); if (rt) rt.attention = false; } inboxChanged(); renderSidebar(); renderHeads(); renderTabs(); } }, ["Mark all read"]),
+      h("button", { onclick: () => { INBOX = INBOX.filter((i) => !i.read); inboxChanged(); } }, ["Clear read"]),
+    ]),
+    h("div", { class: "inbox-list" }, rows.length ? rows.map((i) => {
+      const s = sess(i.sid)!;
+      return h("div", { class: `inbox-row ${i.kind} ${i.read ? "read" : ""}`, title: "click: go to this agent", onclick: () => (toggleInbox(false), setFocus(s.id)) }, [
+        dot(s.id),
+        h("div", { class: "inbox-main" }, [
+          h("div", { class: "inbox-top" }, [h("b", {}, [s.name]), h("span", { class: "inbox-kind" }, [label[i.kind]]), h("span", { class: "sp" }), h("span", { class: "inbox-meta" }, [`${proj(s.projectId)?.name ?? ""} · ${ago(i.at)}`])]),
+          i.text ? h("div", { class: "inbox-text" }, [i.text]) : "",
+        ]),
+      ]);
+    }) : [h("div", { class: "inbox-empty" }, [inboxAll ? "Nothing yet. Finished turns and questions from agents you are not looking at appear here." : "No unread items."])]),
+  ]));
+}
+inboxEl.addEventListener("mousedown", () => toggleInbox(false));
+inboxEl.addEventListener("keydown", (e) => { if (e.key === "Escape") toggleInbox(false); e.stopPropagation(); });
 
 /** Alt+Shift+Up/Down: previous/next shell prompt. tmux panes use tmux's own OSC 133 support. */
 function jumpPrompt(up: boolean) {
@@ -2187,6 +2266,7 @@ function setFocus(id: string) {
   lastFocus.set(s.workspaceId, id);
   const rt = RT.get(id);
   if (rt) rt.attention = false;
+  inboxRead(id);
   attentionClear(id);
   if (VIEW.kind === "main" && S.activeWorkspace !== s.workspaceId) {
     S.activeWorkspace = s.workspaceId;
@@ -2253,6 +2333,7 @@ const stage = document.getElementById("stage")!;
 const toolbar = document.getElementById("toolbar")!;
 
 function renderAll() {
+  document.body.classList.toggle("glyphs", S.settings.glyphs !== false);
   renderSidebar();
   renderStage();
   renderToolbar();
@@ -2263,7 +2344,7 @@ function dot(id: string) {
   const s = sess(id);
   const sh = !rt && s ? statusOf(s) : undefined;
   const st = rt ? (rt.waiting ? "waiting" : rt.status) : sh?.status ?? "stopped";
-  return h("span", { class: `dot ${st} ${(rt?.attention ?? sh?.attention) ? "attention" : ""}`, title: st + (rt?.mode ? ` (${rt.mode})` : sh && st !== "stopped" ? " (in another window)" : "") });
+  return h("span", { class: `dot ${st} ${(rt?.attention ?? sh?.attention) ? "attention" : ""}`, title: (st === "waiting" ? "needs you" : st === "busy" ? "working" : st === "idle" && (rt?.attention ?? sh?.attention) ? "finished, not looked at yet" : st) + (rt?.mode ? ` (${rt.mode})` : sh && st !== "stopped" ? " (in another window)" : "") });
 }
 
 // ---- drag & drop: reorder workspaces/projects/sessions, move projects & sessions around
@@ -2532,6 +2613,8 @@ function projHead(p: Project, ps: Session[], prun: number) {
   const el = h("div", { class: "proj-head", title: `${p.cwd || "(no default dir)"}\nclick: select project · drag: move/reorder · right-click: menu`,
     onclick: () => (ps.forEach((x) => selected.add(x.id)), renderSidebar()), oncontextmenu: (e: MouseEvent) => projectMenu(e, p) }, [
     caret(`p:${p.id}`), h("span", { class: "ws-name" }, [p.name]),
+    p.mute ? h("span", { class: "muted-ic", title: "notifications muted for this project" }, ["🔕"]) : "",
+    ps.some((x) => RT.get(x.id)?.attention ?? statusOf(x)?.attention) ? h("span", { class: "unread-dot", title: "unread: an agent here finished or needs you" }) : "",
     h("span", { class: "ws-count" }, [`${prun}/${ps.length}`]),
   ]);
   if (!p.isDefault) dragSrc(el, DT.p, p.id);
@@ -2585,6 +2668,7 @@ function projectMenu(e: MouseEvent, p: Project) {
     ["Rename…", async () => { const v = await ask("Project name", "", p.name); if (v) (p.name = v.trim()), save(), renderSidebar(); }],
     ["Default directory…", async () => { const v = await ask("Default directory for new agents", "", p.cwd || HOME); if (v != null) (p.cwd = v.trim()), save(), renderSidebar(); }],
     wtMenu(p.worktree, ws(p.workspaceId)?.worktree ?? !!S.settings.worktreeDefault, (v) => (p.worktree = v)),
+    [p.mute ? "🔔 Unmute notifications" : "🔕 Mute notifications", () => ((p.mute = !p.mute || undefined), save(), renderSidebar())],
     ["Save as team template…", () => saveTeamTemplate(p)],
     ["New team from template…", () => newTeamDialog(p.workspaceId)],
     ["Default rooms…", async () => { const v = await ask("Intended rooms for new agents (comma separated)", "", (p.rooms || []).join(", ")); if (v != null) (p.rooms = v.split(",").map((x) => x.trim()).filter(Boolean)), save(); }],
@@ -2944,6 +3028,7 @@ function renderTabs() {
     h("button", { class: "tb-side", title: "toggle sidebar (Ctrl+Shift+B)", onclick: toggleSidebar }, ["☰"]),
     h("button", { class: "tb-side", title: "command palette (Ctrl+Shift+P)", onclick: openPalette }, ["⌘"]),
     h("button", { class: "tb-side", title: "mission control: every agent at a glance (Ctrl+Shift+M)", onclick: () => toggleBoard() }, ["◎"]),
+    h("button", { class: `tb-side inbox-btn ${inboxUnread() ? "on" : ""}`, title: "inbox: finished turns and questions from agents you were not looking at (Ctrl+Shift+I)", onclick: () => toggleInbox() }, [inboxUnread() ? `✉ ${inboxUnread()}` : "✉"]),
     h("button", { class: "tb-side", title: viewMode() === "tabs" ? "switch to split view (Ctrl+Shift+L)" : "switch to tab view: one session per tab (Ctrl+Shift+L)",
       onclick: () => setViewMode(viewMode() === "tabs" ? "split" : "tabs") }, [viewMode() === "tabs" ? "▦" : "▭"]),
     ...tabs.map((vt, i) => {
@@ -3245,6 +3330,7 @@ function sessMenu(e: MouseEvent, s: Session) {
   const running = RT.get(s.id)?.running;
   menu(e, [
     ["Edit…", () => editSession(s)],
+    ...(s.profile !== "shell" ? [["Mark unread", () => { const rt = RT.get(s.id); if (!rt) return; rt.attention = true; const i = INBOX.find((x) => x.sid === s.id); if (i) (i.read = false), inboxChanged(); else inboxAdd(s, "notify", "marked unread"); renderSidebar(); renderHeads(); renderTabs(); }] as [string, () => void]] : []),
     [running ? "Restart (resume)" : "Start", () => (running ? restart(s) : start(s))],
     ["Restart fresh (new conversation)", () => restart(s, true)],
     ...(running && s.profile !== "shell" ? [["💤 Hibernate (free memory)", () => hibernate(s)] as [string, () => void]] : []),
@@ -3618,6 +3704,7 @@ function settingsDialog() {
   const ptok = h("input", { value: st.parleyToken, type: "password", placeholder: "box token (empty = what Set up Parley / parley enroll saved)" }) as HTMLInputElement;
   const attn = h("input", { value: st.attentionCommand || "", placeholder: "off · e.g. tyoreach attention", title: "Run when an agent needs you, finishes a turn or sends a notification, with one JSON event on stdin (session, kind, label, detail). Reach uses it to notify your phone." }) as HTMLInputElement;
   const wtd = h("input", { type: "checkbox", checked: !!st.worktreeDefault, title: "Tick 'Git worktree' by default in the New agent dialog when the folder is a git repository. A workspace, project or group can override this from its right-click menu." }) as HTMLInputElement;
+  const gly = h("input", { type: "checkbox", checked: st.glyphs !== false, title: "Spinner = working, amber ? = needs you, green dot = finished and not looked at yet, grey = idle. Untick for the plain coloured dots." }) as HTMLInputElement;
   const stagger = h("input", { type: "number", value: String(st.staggerMs) }) as HTMLInputElement;
   const font = h("input", { type: "number", value: String(st.fontSize) }) as HTMLInputElement;
   const sb = h("input", { type: "number", value: String(st.scrollback) }) as HTMLInputElement;
@@ -3630,6 +3717,7 @@ function settingsDialog() {
     row("Parley gateway", pgw), row("Parley token", ptok), row("Parley identity check-in", pcheck),
     row("Attention command", attn),
     row("Own worktree for new agents", wtd),
+    row("Status glyphs", gly),
     row("New agent default args", dargs),
     row("Needs-you patterns", wpat),
     row("Watch: min interval (s)", wmin), row("Watch: max nudges / hour", wmax), row("Watch prompt", wprompt), row("Font size", font),
@@ -3644,7 +3732,7 @@ function settingsDialog() {
       toast(`invalid JSON: ${e}`);
       return false;
     }
-    Object.assign(st, { backend: be.value, tmuxSocket: sock.value.trim(), restoreOnLaunch: restore.checked, parleyGw: pgw.value.trim(), parleyToken: ptok.value.trim(), parleyCheckin: pcheck.checked, attentionCommand: attn.value.trim(), worktreeDefault: wtd.checked,
+    Object.assign(st, { backend: be.value, tmuxSocket: sock.value.trim(), restoreOnLaunch: restore.checked, parleyGw: pgw.value.trim(), parleyToken: ptok.value.trim(), parleyCheckin: pcheck.checked, attentionCommand: attn.value.trim(), worktreeDefault: wtd.checked, glyphs: gly.checked,
       watchMinSec: Math.max(15, +wmin.value || 60), watchMaxPerHour: Math.max(1, +wmax.value || 12), watchPrompt: wprompt.value.trim() || st.watchPrompt,
       waitPatterns: wpat.value.split("\n").map((x) => x.trim()).filter(Boolean),
       defaultArgs: Object.fromEntries(dargs.value.split("\n").map((l) => l.split(":")).filter((p) => p.length >= 2 && p[0].trim())
@@ -3778,6 +3866,7 @@ function globalKeyImpl(e: KeyboardEvent): boolean {
     case "KeyX": case "KeyZ": return focusedId && toggleZoom(focusedId), true;
     case "KeyP": return openPalette(), true; // VS Code / Ghostty / Warp convention
     case "KeyM": return toggleBoard(), true;
+    case "KeyI": return toggleInbox(), true;
     case "KeyN": {
       const list = L.leaves(activeTab()?.host.layout);
       const i = list.indexOf(focusedId || "");

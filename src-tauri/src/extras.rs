@@ -282,7 +282,7 @@ fn content_text(c: &Value) -> String {
         Value::String(s) => s.clone(),
         Value::Array(a) => a
             .iter()
-            .filter(|x| x["type"] == "text" || x["type"] == "input_text")
+            .filter(|x| x["type"] == "text" || x["type"] == "input_text" || x["type"] == "output_text")
             .filter_map(|x| x["text"].as_str())
             .collect::<Vec<_>>()
             .join(" "),
@@ -337,6 +337,35 @@ pub fn session_peek(session_id: String) -> Peek {
     pk.first = users.first().map(cut);
     pk.last = users.iter().rev().take(3).rev().map(cut).collect();
     pk
+}
+
+/// The agent's most recent reply, for the inbox preview. Reads only the tail of the transcript
+/// (transcripts grow to many MB), so it stays cheap however long the conversation is.
+#[tauri::command]
+pub fn session_last_reply(session_id: String) -> Option<String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let home = dirs::home_dir().unwrap_or_default();
+    let f = find_file(&home.join(".claude/projects"), &session_id, 1).or_else(|| find_file(&home.join(".codex/sessions"), &session_id, 4))?;
+    let mut file = std::fs::File::open(&f).ok()?;
+    let len = file.metadata().ok()?.len();
+    const TAIL: u64 = 256 * 1024;
+    file.seek(SeekFrom::Start(len.saturating_sub(TAIL))).ok()?;
+    let mut buf = Vec::new();
+    file.take(TAIL).read_to_end(&mut buf).ok()?;
+    let txt = String::from_utf8_lossy(&buf);
+    for line in txt.lines().rev() {
+        let Ok(d) = serde_json::from_str::<Value>(line) else { continue };
+        let content = match d["type"].as_str() {
+            Some("assistant") => &d["message"]["content"],
+            Some("response_item") if d["payload"]["role"] == "assistant" => &d["payload"]["content"],
+            _ => continue,
+        };
+        let s = content_text(content).split_whitespace().collect::<Vec<_>>().join(" ");
+        if !s.is_empty() {
+            return Some(s.chars().take(220).collect());
+        }
+    }
+    None
 }
 
 pub fn peek_cli(arg: &str) {

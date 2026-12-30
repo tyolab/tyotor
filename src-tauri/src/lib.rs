@@ -485,6 +485,7 @@ pub fn run() {
             extras::terminator_layouts,
             extras::tmux_prompt_jump,
             extras::session_peek,
+            extras::session_last_reply,
             search::search_conversations,
             rec::record_set,
             app_info,
