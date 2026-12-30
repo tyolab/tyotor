@@ -22,6 +22,8 @@ export interface Workspace {
   cols: number;
   /** Terminator-style split tree (saved => exact layout restored) */
   layout?: LNode;
+  /** new agents here get their own git worktree by default (unset = the global setting) */
+  worktree?: boolean;
 }
 
 export type Broadcast = "off" | "group" | "project" | "workspace" | "all";
@@ -41,6 +43,10 @@ export interface Project {
   profile?: string;
   args?: string[];
   rooms?: string[];
+  /** new agents here get their own git worktree by default (unset = the workspace's choice) */
+  worktree?: boolean;
+  /** the same per group of this project (unset = the project's choice) */
+  groupWorktree?: Record<string, boolean>;
   order: number;
   /** split tree used when the project has its own window */
   layout?: LNode;
@@ -198,6 +204,8 @@ export interface Settings {
   /** typed into an idle agent when a watched room has unread; {rooms} {name} {agent} */
   /** command that hears "this session needs you": run with one JSON event on stdin (e.g. `tyoreach attention`); empty = off */
   attentionCommand?: string;
+  /** new agents get their own git worktree by default (workspace / project / group can override) */
+  worktreeDefault?: boolean;
   watchPrompt: string;
   /** minimum seconds between two nudges to the same agent (doubles while unread isn't consumed) */
   watchMinSec: number;

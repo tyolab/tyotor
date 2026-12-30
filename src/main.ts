@@ -2501,6 +2501,33 @@ function renderSidebar() {
   else sidebar.insertBefore(viewToggle(), sidebar.children[2]);
 }
 
+/** Should a new agent here get its own git worktree? group → project → workspace → global setting. */
+function wtDefault(wid: string, pid?: string, group?: string): boolean {
+  const p = proj(pid);
+  return (group ? p?.groupWorktree?.[group] : undefined) ?? p?.worktree ?? ws(wid)?.worktree ?? !!S.settings.worktreeDefault;
+}
+
+/** Menu entry "Own worktree for new agents": inherit / on / off for one level. */
+function wtMenu(cur: boolean | undefined, inherited: boolean, set: (v: boolean | undefined) => void): MenuItem {
+  const mark = (on: boolean, l: string) => (on ? "✓ " : "   ") + l;
+  const pick = (v: boolean | undefined) => () => (set(v), save());
+  return ["Own worktree for new agents", [
+    [mark(cur === undefined, `Inherit (${inherited ? "on" : "off"})`), pick(undefined)],
+    [mark(cur === true, "On"), pick(true)],
+    [mark(cur === false, "Off"), pick(false)],
+  ]];
+}
+
+function grpMenu(e: MouseEvent, p: Project, g: string) {
+  menu(e, [
+    ["+ Agent in group", () => editSession(undefined, p.workspaceId, undefined, p.id, g)],
+    wtMenu(p.groupWorktree?.[g], wtDefault(p.workspaceId, p.id), (v) => {
+      const m = (p.groupWorktree ||= {});
+      if (v === undefined) delete m[g]; else m[g] = v;
+    }),
+  ]);
+}
+
 function projHead(p: Project, ps: Session[], prun: number) {
   const el = h("div", { class: "proj-head", title: `${p.cwd || "(no default dir)"}\nclick: select project · drag: move/reorder · right-click: menu`,
     onclick: () => (ps.forEach((x) => selected.add(x.id)), renderSidebar()), oncontextmenu: (e: MouseEvent) => projectMenu(e, p) }, [
@@ -2516,7 +2543,7 @@ function projHead(p: Project, ps: Session[], prun: number) {
 }
 
 function grpHead(p: Project, g: string, gk: string, ps: Session[]) {
-  const el = h("div", { class: "grp-name", onclick: () => (ps.filter((x) => x.group === g).forEach((x) => selected.add(x.id)), renderSidebar()), title: "click: select whole group · drop an agent here to move it into this group" }, [caret(gk), g]);
+  const el = h("div", { class: "grp-name", oncontextmenu: (e: MouseEvent) => grpMenu(e, p, g), onclick: () => (ps.filter((x) => x.group === g).forEach((x) => selected.add(x.id)), renderSidebar()), title: "click: select whole group · drop an agent here to move it into this group · right-click: menu" }, [caret(gk), g]);
   dropOn(el, [DT.s], (_t, id) => { const x = sess(id); if (x) placeSession(x, p.id, g); });
   return el;
 }
@@ -2557,6 +2584,7 @@ function projectMenu(e: MouseEvent, p: Project) {
     ["-", () => {}],
     ["Rename…", async () => { const v = await ask("Project name", "", p.name); if (v) (p.name = v.trim()), save(), renderSidebar(); }],
     ["Default directory…", async () => { const v = await ask("Default directory for new agents", "", p.cwd || HOME); if (v != null) (p.cwd = v.trim()), save(), renderSidebar(); }],
+    wtMenu(p.worktree, ws(p.workspaceId)?.worktree ?? !!S.settings.worktreeDefault, (v) => (p.worktree = v)),
     ["Save as team template…", () => saveTeamTemplate(p)],
     ["New team from template…", () => newTeamDialog(p.workspaceId)],
     ["Default rooms…", async () => { const v = await ask("Intended rooms for new agents (comma separated)", "", (p.rooms || []).join(", ")); if (v != null) (p.rooms = v.split(",").map((x) => x.trim()).filter(Boolean)), save(); }],
@@ -3253,6 +3281,7 @@ function wsMenu(e: MouseEvent, w: Workspace) {
     ...(VIEW.kind === "main" ? [["⧉ Open in its own window", () => popOut("workspace", w.id)] as [string, () => void]] : []),
     ["+ New project…", () => newProject(w.id)],
     ["Rename…", () => renameWorkspace(w)],
+    wtMenu(w.worktree, !!S.settings.worktreeDefault, (v) => (w.worktree = v)),
     ["Re-tile as grid", () => { w.layout = L.gridOf(inWs(w.id).map((x) => x.id)); save(); renderStage(); }],
     ["Close all shells", () => inWs(w.id).filter((x) => x.profile === "shell").forEach(closePane)],
     ["💤 Hibernate all idle agents in tab", () => inWs(w.id).filter((x) => RT.get(x.id)?.status === "idle").forEach(hibernate)],
@@ -3283,7 +3312,7 @@ async function addWorkspace() {
   renderAll();
 }
 
-function editSession(s?: Session, wsId?: string, place?: { at: string; dir: "row" | "column" }, projectId?: string) {
+function editSession(s?: Session, wsId?: string, place?: { at: string; dir: "row" | "column" }, projectId?: string, group?: string) {
   const isNew = !s;
   // a project / workspace window adds to itself by default (S.activeWorkspace is the MAIN window's tab)
   const own = VIEW.kind === "project" ? proj(VIEW.target) : undefined;
@@ -3291,7 +3320,7 @@ function editSession(s?: Session, wsId?: string, place?: { at: string; dir: "row
   const pj0 = proj(projectId) || (own && own.workspaceId === wid0 ? own : undefined) || proj(sess(focusedId)?.workspaceId === wid0 ? sess(focusedId)?.projectId : undefined) || defProject(wid0);
   const cur: Session = s ?? {
     id: uid("s"), name: "", profile: pj0.profile || "claude", workspaceId: wid0, projectId: pj0.id,
-    group: "", cwd: pj0.cwd || HOME, args: [...(pj0.args?.length ? pj0.args : S.settings.defaultArgs?.[pj0.profile || "claude"] ?? [])], autostart: true, rooms: [...(pj0.rooms || [])], order: Date.now(),
+    group: group || "", cwd: pj0.cwd || HOME, args: [...(pj0.args?.length ? pj0.args : S.settings.defaultArgs?.[pj0.profile || "claude"] ?? [])], autostart: true, rooms: [...(pj0.rooms || [])], order: Date.now(),
   };
   const f = {
     name: h("input", { value: cur.name, placeholder: "e.g. backend-api" }) as HTMLInputElement,
@@ -3311,12 +3340,16 @@ function editSession(s?: Session, wsId?: string, place?: { at: string; dir: "row
   // own git worktree (new agents only: an agent's conversation is tied to its folder)
   const wtBox = h("input", { type: "checkbox", disabled: true, style: "flex:none;width:auto" }) as HTMLInputElement;
   const wtHint = h("span", { class: "hint" }, [""]);
+  // ticked by default where the group / project / workspace / global setting says so, until the user touches it
+  let wtTouched = false;
+  wtBox.addEventListener("change", () => (wtTouched = true));
   const wtProbe = () => invoke<{ repo?: string; branch?: string }>("git_info", { cwd: f.cwd.value.trim() }).then((g) => {
     wtBox.disabled = !g.repo;
     if (!g.repo) wtBox.checked = false;
+    else if (!wtTouched) wtBox.checked = wtDefault(f.ws.value, f.project.value, f.group.value.trim());
     wtHint.textContent = g.repo ? ` its own branch and folder off ${g.branch} (several agents in ${baseName(g.repo)} without stepping on each other)` : " not a git repository";
   }).catch(() => {});
-  if (isNew) (wtProbe(), f.cwd.addEventListener("change", wtProbe));
+  if (isNew) (f.cwd.addEventListener("change", wtProbe), f.group.addEventListener("change", wtProbe));
   if (isNew) {
     let lastDefault = cur.args.join(" ");
     f.profile.addEventListener("change", () => {
@@ -3343,7 +3376,8 @@ function editSession(s?: Session, wsId?: string, place?: { at: string; dir: "row
     ...projectsIn(f.ws.value).map((p) => h("option", { value: p.id, selected: p.id === (sel ?? cur.projectId) }, [p.isDefault ? `${p.name} (default)` : p.name])),
     h("option", { value: "__new" }, ["＋ New project…"]));
   fillProjects();
-  f.ws.addEventListener("change", () => fillProjects(defProject(f.ws.value).id));
+  if (isNew) wtProbe();
+  f.ws.addEventListener("change", () => (fillProjects(defProject(f.ws.value).id), isNew && wtProbe()));
   f.project.addEventListener("change", async () => {
     if (f.project.value === "__new") {
       const p = await newProject(f.ws.value);
@@ -3351,7 +3385,8 @@ function editSession(s?: Session, wsId?: string, place?: { at: string; dir: "row
     }
     const p = proj(f.project.value);
     if (isNew && p) {
-      if (p.cwd) (f.cwd.value = p.cwd), wtProbe();
+      if (p.cwd) f.cwd.value = p.cwd;
+      wtProbe();
       if (p.rooms?.length && !f.rooms.value.trim()) f.rooms.value = p.rooms.join(", ");
     }
   });
@@ -3582,6 +3617,7 @@ function settingsDialog() {
   const wpat = h("textarea", { rows: 4, class: "mono", title: "one regex per line, matched against the visible screen" }, [st.waitPatterns.join("\n")]) as HTMLTextAreaElement;
   const ptok = h("input", { value: st.parleyToken, type: "password", placeholder: "box token (empty = what Set up Parley / parley enroll saved)" }) as HTMLInputElement;
   const attn = h("input", { value: st.attentionCommand || "", placeholder: "off · e.g. tyoreach attention", title: "Run when an agent needs you, finishes a turn or sends a notification, with one JSON event on stdin (session, kind, label, detail). Reach uses it to notify your phone." }) as HTMLInputElement;
+  const wtd = h("input", { type: "checkbox", checked: !!st.worktreeDefault, title: "Tick 'Git worktree' by default in the New agent dialog when the folder is a git repository. A workspace, project or group can override this from its right-click menu." }) as HTMLInputElement;
   const stagger = h("input", { type: "number", value: String(st.staggerMs) }) as HTMLInputElement;
   const font = h("input", { type: "number", value: String(st.fontSize) }) as HTMLInputElement;
   const sb = h("input", { type: "number", value: String(st.scrollback) }) as HTMLInputElement;
@@ -3593,6 +3629,7 @@ function settingsDialog() {
     row("Parley", h("button", { onclick: () => parleySetupDialog() }, ["Set up Parley…"])),
     row("Parley gateway", pgw), row("Parley token", ptok), row("Parley identity check-in", pcheck),
     row("Attention command", attn),
+    row("Own worktree for new agents", wtd),
     row("New agent default args", dargs),
     row("Needs-you patterns", wpat),
     row("Watch: min interval (s)", wmin), row("Watch: max nudges / hour", wmax), row("Watch prompt", wprompt), row("Font size", font),
@@ -3607,7 +3644,7 @@ function settingsDialog() {
       toast(`invalid JSON: ${e}`);
       return false;
     }
-    Object.assign(st, { backend: be.value, tmuxSocket: sock.value.trim(), restoreOnLaunch: restore.checked, parleyGw: pgw.value.trim(), parleyToken: ptok.value.trim(), parleyCheckin: pcheck.checked, attentionCommand: attn.value.trim(),
+    Object.assign(st, { backend: be.value, tmuxSocket: sock.value.trim(), restoreOnLaunch: restore.checked, parleyGw: pgw.value.trim(), parleyToken: ptok.value.trim(), parleyCheckin: pcheck.checked, attentionCommand: attn.value.trim(), worktreeDefault: wtd.checked,
       watchMinSec: Math.max(15, +wmin.value || 60), watchMaxPerHour: Math.max(1, +wmax.value || 12), watchPrompt: wprompt.value.trim() || st.watchPrompt,
       waitPatterns: wpat.value.split("\n").map((x) => x.trim()).filter(Boolean),
       defaultArgs: Object.fromEntries(dargs.value.split("\n").map((l) => l.split(":")).filter((p) => p.length >= 2 && p[0].trim())
