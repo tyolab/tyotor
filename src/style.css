@@ -367,3 +367,4 @@ body.glyphs .dot.waiting::before { content: "?"; font: 700 10px/1 Inter, system-
 .inbox-meta { font-size: 11px; color: var(--dim); white-space: nowrap; }
 .inbox-text { font-size: 12px; color: var(--dim); margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .inbox-empty { padding: 24px 14px; color: var(--dim); }
+#statusbar .sb.lim.hot { color: var(--busy); font-weight: 600; }

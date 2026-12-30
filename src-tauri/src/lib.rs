@@ -11,6 +11,7 @@ mod sched;
 mod search;
 mod usage;
 mod worktree;
+mod limits;
 
 use pty::PtyManager;
 use serde::Serialize;
@@ -224,6 +225,10 @@ pub fn cli() -> bool {
         Some("poke") => {
             // wake command of the `parley notify` sidecar: refresh rooms now
             let _ = ctl::request(serde_json::json!({"cmd": "rooms-changed", "room": args.get(2)}));
+            true
+        }
+        Some("statusline") => {
+            limits::statusline_cli();
             true
         }
         Some("notify") => {
@@ -486,6 +491,7 @@ pub fn run() {
             extras::tmux_prompt_jump,
             extras::session_peek,
             extras::session_last_reply,
+            limits::limits,
             search::search_conversations,
             rec::record_set,
             app_info,

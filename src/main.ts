@@ -698,11 +698,12 @@ async function start(s: Session, opts: { fresh?: boolean; adoptOnly?: boolean } 
   }
   if (opts.adoptOnly) return disposeTerm(s);
   rt.status = "starting";
+  if (S.settings.claudeLimits && !LIMITS) await refreshLimits(); // the status-line command needs this program's path
   try {
     const res = await invoke<{ pid?: number; sessionId?: string; mode: string; command: string; tmuxName?: string; identity?: Identity }>("pty_spawn", {
       req: {
         id: s.id, kind, profile, name: s.name, agent: handle(s), realId: realId(s), job: s.job, legacyHandle: s.legacyHandle,
-        cwd: s.cwd || HOME, args: s.args,
+        cwd: s.cwd || HOME, args: [...s.args, ...limitArgs(s, profile)],
         sessionId: s.sessionId, forkOf: s.forkOf, launchedBefore: !!s.launchedBefore && !sharesDirBlind(s), fresh: !!opts.fresh,
         startup: s.startup, tmuxName: s.tmuxName, remote: s.remote, cols: term.cols, rows: term.rows,
         // one waker per pane: if Tyotor watches it, Parley's Stop-hook stays quiet
@@ -1071,6 +1072,36 @@ function meter(rt?: Runtime, compact = false): HTMLElement | "" {
 const fmtMem = (kb?: number) => (kb == null ? "" : kb > 1048576 ? `${(kb / 1048576).toFixed(1)}G` : `${Math.round(kb / 1024)}M`);
 /** Bottom status bar: what the agents are doing, their memory and cost, and the build.
  *  Counts cover every window (other windows report through `remoteStatus`). */
+// ---------------------------------------------------------------- plan limits (5-hour / weekly) in the status bar
+
+interface LimWin { pct: number; resetsAt?: number | null }
+interface Lim { five?: LimWin | null; week?: LimWin | null; at: number }
+let LIMITS: { claude?: Lim | null; codex?: Lim | null; exe: string } | undefined;
+const refreshLimits = () => invoke<typeof LIMITS>("limits").then((l) => ((LIMITS = l), renderMem())).catch(() => {});
+refreshLimits();
+setInterval(refreshLimits, 60000);
+
+/** Extra launch args: a silent status line that reports Claude's limits (only if the user has none of their own in args). */
+function limitArgs(s: Session, profile?: { command: string }): string[] {
+  if (!S.settings.claudeLimits || !LIMITS?.exe || !profile || !/(^|\/)claude$/.test(profile.command) || s.args.includes("--settings")) return [];
+  return ["--settings", JSON.stringify({ statusLine: { type: "command", command: `${LIMITS.exe} statusline` } })];
+}
+
+function limitParts(name: string, l?: Lim | null): HTMLElement[] {
+  if (!l) return [];
+  const now = Date.now() / 1000;
+  const until = (t?: number | null) => { if (!t) return ""; const m = Math.max(0, Math.round((t - now) / 60)); return m < 60 ? `${m}m` : m < 1440 ? `${Math.floor(m / 60)}h ${m % 60}m` : `${Math.floor(m / 1440)}d ${Math.floor((m % 1440) / 60)}h`; };
+  // a window whose reset time has passed has started again: the saved figure no longer applies
+  const live = (w?: LimWin | null) => (w && !(w.resetsAt && w.resetsAt < now) ? w : undefined);
+  const five = live(l.five), week = live(l.week);
+  if (!five && !week) return [];
+  const txt = [five ? `5h ${Math.round(five.pct)}%` : "", week ? `wk ${Math.round(week.pct)}%` : ""].filter(Boolean).join(" · ");
+  const hot = Math.max(five?.pct ?? 0, week?.pct ?? 0) >= 80;
+  const tip = [five ? `5-hour limit: ${Math.round(five.pct)}% used${five.resetsAt ? `, resets in ${until(five.resetsAt)}` : ""}` : "", week ? `Weekly limit: ${Math.round(week.pct)}% used${week.resetsAt ? `, resets in ${until(week.resetsAt)}` : ""}` : "",
+    `as reported ${ago(l.at * 1000)} ago`.replace("now ago", "just now")].filter(Boolean).join("\n");
+  return [h("span", { class: `sb lim ${hot ? "hot" : ""}`, title: tip }, [`${name} ${txt}`])];
+}
+
 function renderMem() {
   const bar = document.getElementById("statusbar");
   if (!bar) return;
@@ -1096,6 +1127,7 @@ function renderMem() {
     part("idle", `● ${idle} idle`, "agents at their prompt"),
     part("", `memory ${fmtMem(mem) || "0M"}`, "resident memory of all running agents"),
     cost ? part("", `≈$${cost.toFixed(0)} today`, "API-price estimate for today, all running agents") : "",
+    ...limitParts("Claude", LIMITS?.claude), ...limitParts("Codex", LIMITS?.codex),
     APP ? part("ver", `Tyotor ${APP.version} · ${APP.build}`, 'version · commit ("+" = built with uncommitted changes) · build time') : "",
   );
 }
@@ -3705,6 +3737,7 @@ function settingsDialog() {
   const attn = h("input", { value: st.attentionCommand || "", placeholder: "off · e.g. tyoreach attention", title: "Run when an agent needs you, finishes a turn or sends a notification, with one JSON event on stdin (session, kind, label, detail). Reach uses it to notify your phone." }) as HTMLInputElement;
   const wtd = h("input", { type: "checkbox", checked: !!st.worktreeDefault, title: "Tick 'Git worktree' by default in the New agent dialog when the folder is a git repository. A workspace, project or group can override this from its right-click menu." }) as HTMLInputElement;
   const gly = h("input", { type: "checkbox", checked: st.glyphs !== false, title: "Spinner = working, amber ? = needs you, green dot = finished and not looked at yet, grey = idle. Untick for the plain coloured dots." }) as HTMLInputElement;
+  const clim = h("input", { type: "checkbox", checked: !!st.claudeLimits, title: "Claude agents that Tyotor starts get a silent status-line command (--settings) that saves the 5-hour and weekly limit figures Claude Code reports. Nothing is fetched from the network. Applies the next time an agent is started or restarted. Codex limits need no setting." }) as HTMLInputElement;
   const stagger = h("input", { type: "number", value: String(st.staggerMs) }) as HTMLInputElement;
   const font = h("input", { type: "number", value: String(st.fontSize) }) as HTMLInputElement;
   const sb = h("input", { type: "number", value: String(st.scrollback) }) as HTMLInputElement;
@@ -3718,6 +3751,7 @@ function settingsDialog() {
     row("Attention command", attn),
     row("Own worktree for new agents", wtd),
     row("Status glyphs", gly),
+    row("Claude limit meter", clim),
     row("New agent default args", dargs),
     row("Needs-you patterns", wpat),
     row("Watch: min interval (s)", wmin), row("Watch: max nudges / hour", wmax), row("Watch prompt", wprompt), row("Font size", font),
@@ -3732,7 +3766,7 @@ function settingsDialog() {
       toast(`invalid JSON: ${e}`);
       return false;
     }
-    Object.assign(st, { backend: be.value, tmuxSocket: sock.value.trim(), restoreOnLaunch: restore.checked, parleyGw: pgw.value.trim(), parleyToken: ptok.value.trim(), parleyCheckin: pcheck.checked, attentionCommand: attn.value.trim(), worktreeDefault: wtd.checked, glyphs: gly.checked,
+    Object.assign(st, { backend: be.value, tmuxSocket: sock.value.trim(), restoreOnLaunch: restore.checked, parleyGw: pgw.value.trim(), parleyToken: ptok.value.trim(), parleyCheckin: pcheck.checked, attentionCommand: attn.value.trim(), worktreeDefault: wtd.checked, glyphs: gly.checked, claudeLimits: clim.checked,
       watchMinSec: Math.max(15, +wmin.value || 60), watchMaxPerHour: Math.max(1, +wmax.value || 12), watchPrompt: wprompt.value.trim() || st.watchPrompt,
       waitPatterns: wpat.value.split("\n").map((x) => x.trim()).filter(Boolean),
       defaultArgs: Object.fromEntries(dargs.value.split("\n").map((l) => l.split(":")).filter((p) => p.length >= 2 && p[0].trim())

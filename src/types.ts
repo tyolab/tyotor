@@ -206,6 +206,8 @@ export interface Settings {
   /** typed into an idle agent when a watched room has unread; {rooms} {name} {agent} */
   /** command that hears "this session needs you": run with one JSON event on stdin (e.g. `tyoreach attention`); empty = off */
   attentionCommand?: string;
+  /** give Claude agents Tyotor starts a silent status-line command that reports the plan limits (5-hour / weekly) for the status bar */
+  claudeLimits?: boolean;
   /** status glyphs (spinner = working, ? = needs you, green = finished and unread); false = the plain coloured dots */
   glyphs?: boolean;
   /** new agents get their own git worktree by default (workspace / project / group can override) */
