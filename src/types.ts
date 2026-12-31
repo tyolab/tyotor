@@ -102,6 +102,8 @@ export interface Session {
   launchedBefore?: boolean;
   /** record everything the pane prints (asciicast files; tmux backend only) */
   record?: boolean;
+  /** tmux mouse on for this agent: the wheel scrolls its tmux history (tmux backend only) */
+  mouse?: boolean;
   /** the agent works in its own git worktree (folder = cwd) on its own branch */
   worktree?: { repo: string; path: string; branch: string; base: string };
   /** a tmux session on another box, shown over ssh (profile "attach"; nothing of it runs here) */
@@ -273,6 +275,8 @@ export interface AppState {
   toolbar: ToolButton[];
   settings: Settings;
   activeWorkspace?: string;
+  /** one-time state upgrades already applied */
+  migrations?: string[];
   ui: { toolbarX: number; toolbarY: number; toolbarTarget: Target; toolbarCollapsed: boolean; broadcast: Broadcast; sidebar: boolean; sideView: "tabs" | "rooms";
     mainGeom?: { x?: number; y?: number; w?: number; h?: number; desktop?: number };
     /** main window's view mode (pop-outs keep theirs in WinView.mode) */

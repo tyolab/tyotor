@@ -497,6 +497,24 @@ pub fn tmux_search(name: String, tmux_socket: Option<String>, op: String, text: 
     let _ = c.stderr(Stdio::null()).status();
 }
 
+/// Per-agent tmux mouse: on = the wheel scrolls tmux's history of this pane (needed for
+/// agents that print inline, e.g. `codex --no-alt-screen`); off = back to the server's setting.
+pub fn mouse_set(socket: &Option<String>, name: &str, on: bool) {
+    let t = format!("={name}:");
+    let mut c = crate::pty::tmux_cmd(socket);
+    if on {
+        c.args(["set-option", "-t", &t, "mouse", "on"]);
+    } else {
+        c.args(["set-option", "-u", "-t", &t, "mouse"]);
+    }
+    let _ = c.stderr(Stdio::null()).status();
+}
+
+#[tauri::command]
+pub fn tmux_mouse(name: String, on: bool, tmux_socket: Option<String>) {
+    mouse_set(&tmux_socket, &name, on);
+}
+
 // ---------------------------------------------------------------- Claude background jobs
 
 /// Claude Code's own background sessions (scheduled / cron work), read-only.

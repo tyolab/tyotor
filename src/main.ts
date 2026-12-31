@@ -369,6 +369,8 @@ async function addSessionReq(r: AddReq) {
   };
   // with a sid: that conversation; without: a new agent, matched by name within the project
   let s = r.sid ? S.sessions.find((x) => x.sessionId === r.sid) : S.sessions.find((x) => x.name === r.name && x.projectId === p!.id);
+  // an agent that prints inline keeps its history in tmux: the wheel has to reach tmux
+  if (!s && fields.args.includes("--no-alt-screen")) (fields as Partial<Session>).mouse = true;
   if (s) Object.assign(s, fields);
   else {
     // imported asleep (💤): listed and resumable, but not started — saves memory
@@ -741,6 +743,7 @@ async function start(s: Session, opts: { fresh?: boolean; adoptOnly?: boolean } 
     reachSent.delete(s.id); // (re)created or reattached: send label + path again
     if (res.mode !== "reattach" && res.mode !== "attach") reachTouch(s.id);
     if (s.record) recordApply(s, true);
+    if (s.mouse) mouseApply(s);
     s.launchedBefore = true;
     save();
     renderAll();
@@ -2738,6 +2741,9 @@ function projectMenu(e: MouseEvent, p: Project) {
 
 const recDirs = new Map<string, string>();
 /** tell tmux to (stop) copy(ing) the pane's output into `tyotor rec`; safe to repeat */
+function mouseApply(s: Session) {
+  if (s.tmuxName && (s.backend || S.settings.backend) === "tmux") invoke("tmux_mouse", { name: s.tmuxName, on: !!s.mouse, tmuxSocket: S.settings.tmuxSocket });
+}
 async function recordApply(s: Session, on: boolean, say = false) {
   if (!s.tmuxName || (s.backend || S.settings.backend) !== "tmux") return say ? toast("recording needs the tmux backend") : undefined;
   try {
@@ -3604,6 +3610,7 @@ function editSession(s?: Session, wsId?: string, place?: { at: string; dir: "row
     rooms: h("input", { value: cur.rooms.join(", "), placeholder: "rooms this agent belongs to, comma separated (shown vs. actual Parley membership)" }) as HTMLInputElement,
     job: h("textarea", { rows: 4, placeholder: "Role brief, sent only when this agent has to start a NEW conversation. e.g. You are the backend reviewer…" }, [cur.job || ""]) as HTMLTextAreaElement,
     auto: h("input", { type: "checkbox", checked: cur.autostart }) as HTMLInputElement,
+    mouse: h("input", { type: "checkbox", checked: isNew ? cur.args.includes("--no-alt-screen") : !!cur.mouse, style: "flex:none;width:auto" }) as HTMLInputElement,
     follow: h("input", { type: "checkbox", checked: isNew || (!!cur.agent && cur.agent === handleFor(cur.name)), title: "keep the Parley handle in step with the name" }) as HTMLInputElement,
   };
   // own git worktree (new agents only: an agent's conversation is tied to its folder)
@@ -3623,7 +3630,7 @@ function editSession(s?: Session, wsId?: string, place?: { at: string; dir: "row
     let lastDefault = cur.args.join(" ");
     f.profile.addEventListener("change", () => {
       const d = (S.settings.defaultArgs?.[f.profile.value] ?? []).join(" ");
-      if (f.args.value.trim() === lastDefault) f.args.value = d; // only replace untouched defaults
+      if (f.args.value.trim() === lastDefault) (f.args.value = d), (f.mouse.checked = d.includes("--no-alt-screen")); // only replace untouched defaults
       lastDefault = d;
     });
   }
@@ -3664,6 +3671,7 @@ function editSession(s?: Session, wsId?: string, place?: { at: string; dir: "row
     ...(cur.sessionId ? [row("Conversation", peekBox)] : []),
     row("Name", f.name), row("Parley handle", h("span", { class: "hrow" }, [f.agent, h("label", { class: "follow", title: "handle follows name: <box>-agent-<slug>" }, [f.follow, "follows name"])])), row("Agent", f.profile), row("Workspace", f.ws), row("Project", f.project), row("Group", f.group),
     row("Directory", f.cwd), row("Args", f.args), row("Session id", f.sid), row("Rooms", f.rooms), row("Job", f.job), row("Restore on launch", f.auto),
+    row("Mouse wheel", h("span", { class: "hrow" }, [f.mouse, h("span", { class: "hint" }, [" scrolls this agent's history (tmux mouse on; select text with Shift+drag)"])])),
     ...(isNew ? [row("Git worktree", h("span", { class: "hrow" }, [wtBox, wtHint]))] : []),
   ], async () => {
     const name = f.name.value.trim();
@@ -3676,6 +3684,7 @@ function editSession(s?: Session, wsId?: string, place?: { at: string; dir: "row
       } catch (e) { return toast(`worktree: ${e}`), false; }
     }
     const renamed = !isNew && name !== cur.name;
+    const hadMouse = !!cur.mouse;
     const oldHandle = wanted(cur);
     const newHandle = f.agent.value.trim() || name;
     const handleChanged = !isNew && cur.profile !== "shell" && newHandle !== oldHandle;
@@ -3692,8 +3701,9 @@ function editSession(s?: Session, wsId?: string, place?: { at: string; dir: "row
       projectId: proj(f.project.value)?.workspaceId === f.ws.value ? f.project.value : defProject(f.ws.value).id, group: f.group.value.trim(),
       cwd: f.cwd.value.trim() || HOME, args: f.args.value.trim() ? f.args.value.trim().split(/\s+/) : [],
       sessionId: f.sid.value.trim() || undefined, rooms: f.rooms.value.split(",").map((x) => x.trim()).filter(Boolean),
-      job: f.job.value.trim() || undefined, autostart: f.auto.checked,
+      job: f.job.value.trim() || undefined, autostart: f.auto.checked, mouse: f.mouse.checked || undefined,
     });
+    if (!isNew && hadMouse !== f.mouse.checked && RT.get(cur.id)?.running) mouseApply(cur);
     if (renamed && cur.tmuxName)
       cur.tmuxName = await invoke<string>("tmux_rename", { old: cur.tmuxName, new: S.settings.tmuxSocket ? name : `ty-${name}`, tmuxSocket: S.settings.tmuxSocket });
     if (isNew) {

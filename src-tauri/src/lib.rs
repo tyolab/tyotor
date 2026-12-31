@@ -517,6 +517,7 @@ pub fn run() {
             worktree::worktree_merge,
             worktree::worktree_remove,
             extras::tmux_search,
+            extras::tmux_mouse,
             extras::claude_bg_jobs,
             extras::clipboard_write,
             extras::clipboard_read,

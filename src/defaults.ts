@@ -92,7 +92,7 @@ export function defaultState(): AppState {
       ],
       defaultArgs: {
         claude: ["--dangerously-skip-permissions"],
-        codex: ["--dangerously-bypass-approvals-and-sandbox"],
+        codex: ["--dangerously-bypass-approvals-and-sandbox", "--no-alt-screen"],
       },
       fontSize: 13,
       scrollback: 1500,
@@ -120,6 +120,13 @@ export function migrate(s: Partial<AppState>): AppState {
   for (const b of out.toolbar) if ((b.action as string) === "rejoin-rooms") (b.action = "join-intended"), (b.label = "Join intended rooms");
   if (!out.workspaces.length) out.workspaces = d.workspaces;
   if (!out.settings.defaultArgs) out.settings.defaultArgs = d.settings.defaultArgs;
+  // codex prints inline (keeps its history in the terminal / tmux scrollback): new codex agents get --no-alt-screen, once
+  const done = new Set(out.migrations ?? []);
+  if (!done.has("codex-inline")) {
+    const c = out.settings.defaultArgs.codex;
+    if (c && !c.includes("--no-alt-screen")) c.push("--no-alt-screen");
+    out.migrations = [...done, "codex-inline"];
+  }
   if (!out.settings.waitPatterns?.length) out.settings.waitPatterns = d.settings.waitPatterns;
   out.sessions = out.sessions.map((x, i) => Object.assign({ rooms: [], args: [], autostart: true, order: i }, x));
   // hierarchy: every workspace has a default project; every session belongs to a project

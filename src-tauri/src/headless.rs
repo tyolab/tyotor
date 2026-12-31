@@ -221,6 +221,9 @@ pub fn start_one(st: &mut Value, i: usize) -> Result<(String, Option<std::thread
             activity: (plan.mode != "reattach" && plan.mode != "attach").then(now_secs),
         };
         pty::reach_set(&set.tmux_socket, &[opt]);
+        if s["mouse"] == json!(true) {
+            crate::extras::mouse_set(&set.tmux_socket, t, true);
+        }
         if s["record"] == json!(true) {
             let _ = crate::rec::set(&set.tmux_socket, t, &str_(&s, "name"), true);
         }
@@ -766,11 +769,11 @@ pub fn add_cli(args: &[String]) {
         let def = st["settings"]["defaultArgs"][&prof].as_array().map(|a| a.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join(" "));
         req["args"] = json!(def.unwrap_or_else(|| match prof.as_str() {
             "claude" => "--dangerously-skip-permissions".into(),
-            "codex" => "--dangerously-bypass-approvals-and-sandbox".into(),
+            "codex" => "--dangerously-bypass-approvals-and-sandbox --no-alt-screen".into(),
             _ => String::new(),
         }));
     }
-    let sess = json!({
+    let mut sess = json!({
         "id": format!("s-{}", &uuid::Uuid::new_v4().to_string()[..8]),
         "name": str_(&req, "name"), "agent": req["handle"], "profile": str_(&req, "profile"),
         "workspaceId": wid, "projectId": pid, "group": str_(&req, "group"), "cwd": str_(&req, "cwd"),
@@ -778,6 +781,9 @@ pub fn add_cli(args: &[String]) {
         "launchedBefore": !str_(&req, "sid").is_empty(), "autostart": true, "rooms": rooms, "order": 0,
         "hibernated": req["hibernated"] == json!(true),
     });
+    if str_(&req, "args").split_whitespace().any(|a| a == "--no-alt-screen") {
+        sess["mouse"] = json!(true); // prints inline: the wheel has to reach tmux's history
+    }
     if !st["sessions"].is_array() {
         st["sessions"] = json!([]);
     }
