@@ -322,6 +322,13 @@ floating toolbar usually rests bottom right. Hidden in the quick terminal. Teste
 only (counts with real agents not seen).
 
 ### P5: Housekeeping
+- **macOS must be signed (2026-12-31):** an unsigned `Tyotor.app` is blocked from the local network by macOS
+  ("No route to host" from every agent pane, while ssh into the Mac works) even when Tyotor is switched on in
+  Privacy & Security → Local Network. `tauri.conf.json` now sets `bundle.macOS.signingIdentity: "-"` (ad hoc;
+  not yet built on a Mac with it). An installed unsigned app is fixed with
+  `codesign --force --deep -s - -i com.tyolab.tyotor /Applications/Tyotor.app`, then restart Tyotor AND its
+  tmux server (`tmux -L tyotor kill-server`, then Restore all). Do not start the tmux server over ssh: its
+  panes cannot open the login keychain, so Claude is "not logged in".
 - **macOS (first port, 2026-12-16, built and installed on devmac, Intel, macOS 26):** build ON the Mac with
   `npx tauri build --bundles app` → `src-tauri/target/release/bundle/macos/Tyotor.app` (copied to
   `/Applications`, CLI symlink `~/.local/bin/tyotor`). State lives in `~/Library/Application Support/tyotor/`.

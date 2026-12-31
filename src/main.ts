@@ -489,13 +489,31 @@ function ensureRuntime(s: Session): Runtime {
     if (sd) sd.keys = !!(e.target as HTMLElement).closest(".side-body");
     setFocus(s.id);
   }, true);
-  pane.addEventListener("dragover", (e) => e.dataTransfer!.types.includes("text/tyotor") && (e.preventDefault(), pane.classList.add("drop")));
-  pane.addEventListener("dragleave", () => pane.classList.remove("drop"));
+  // dropping a pane on the middle swaps the two; on an edge it splits this pane on that side
+  const EDGES = ["drop", "drop-l", "drop-r", "drop-t", "drop-b"];
+  const edgeOf = (e: DragEvent) => {
+    const r = pane.getBoundingClientRect();
+    const x = (e.clientX - r.left) / r.width, y = (e.clientY - r.top) / r.height;
+    const d = Math.min(x, 1 - x, y, 1 - y);
+    return d > 0.25 ? "" : d === x ? "l" : d === 1 - x ? "r" : d === y ? "t" : "b";
+  };
+  pane.addEventListener("dragover", (e) => {
+    if (!e.dataTransfer!.types.includes("text/tyotor")) return;
+    e.preventDefault();
+    const edge = edgeOf(e), want = edge ? `drop-${edge}` : "drop";
+    if (!pane.classList.contains(want)) pane.classList.remove(...EDGES), pane.classList.add(want);
+  });
+  pane.addEventListener("dragleave", () => pane.classList.remove(...EDGES));
   pane.addEventListener("drop", (e) => {
-    pane.classList.remove("drop");
+    pane.classList.remove(...EDGES);
     const other = sess(e.dataTransfer!.getData("text/tyotor"));
     if (!other || other.id === s.id) return;
-    if (other.workspaceId !== s.workspaceId) moveTo(other, s.workspaceId, s.id);
+    const edge = edgeOf(e);
+    if (edge) {
+      if (other.workspaceId !== s.workspaceId) moveTo(other, s.workspaceId, s.id);
+      const w = host(s);
+      if (w) w.layout = L.split(L.remove(w.layout, other.id), s.id, other.id, edge === "l" || edge === "r" ? "row" : "column", edge === "l" || edge === "t");
+    } else if (other.workspaceId !== s.workspaceId) moveTo(other, s.workspaceId, s.id);
     else L.swap(host(s)?.layout, other.id, s.id);
     save();
     renderStage();
@@ -1317,6 +1335,7 @@ function paletteItems(): PItem[] {
   act("⚡ Output triggers…", "regex on agent output → highlight / notify / Parley", triggersDialog);
   act("New workspace…", "Ctrl+Shift+T", addWorkspace);
   act("Broadcast: off", "Alt+O", () => setBroadcast("off"));
+  if (CLOSED.length) act(`Reopen closed agent: ${CLOSED[CLOSED.length - 1].name}`, "back on the deck with its conversation", reopenClosed);
   act("Broadcast: group", "Alt+G", () => setBroadcast("group"));
   act("Broadcast: all", "Alt+A", () => setBroadcast("all"));
   if (f) {
@@ -3289,6 +3308,22 @@ function newShell(at: string | undefined, dir: "row" | "column", wid?: string, p
   start(s).then(() => setFocus(s.id));
 }
 
+/** Agents closed in this window since it opened, newest last: "Reopen closed agent" puts one back. */
+const CLOSED: Session[] = [];
+function reopenClosed() {
+  const s = CLOSED.pop();
+  if (!s) return toast("nothing closed in this window to reopen");
+  if (!ws(s.workspaceId)) s.workspaceId = S.workspaces[0].id;
+  if (!proj(s.projectId) || proj(s.projectId)?.workspaceId !== s.workspaceId) s.projectId = defProject(s.workspaceId).id;
+  S.sessions.push(s);
+  const w = host(s);
+  if (w) w.layout = L.split(w.layout, undefined, s.id, "row");
+  save();
+  renderAll();
+  setFocus(s.id);
+  toast(`${s.name} is back on the deck: ▶ resumes its conversation`);
+}
+
 async function closePane(s: Session) {
   if (s.profile !== "shell" && (await ask(`Close agent "${s.name}"? It is stopped and removed from the deck (its conversation stays on disk). Type yes`, "")) !== "yes") return;
   await sideClose(s);
@@ -3296,6 +3331,7 @@ async function closePane(s: Session) {
   const w = host(s);
   if (w) w.layout = L.remove(w.layout, s.id);
   S.sessions = S.sessions.filter((x) => x.id !== s.id);
+  if (s.profile !== "shell" && s.profile !== "attach") CLOSED.push(s), CLOSED.length > 10 && CLOSED.shift();
   const next = w && L.leaves(w.layout)[0];
   save();
   renderAll();

@@ -57,14 +57,14 @@ export function remove(n: LNode | undefined, sid: string): LNode | undefined {
   return normalize({ ...n, kids: kept, sizes });
 }
 
-/** Split the pane `at`, putting `sid` after it (or append to root if `at` is absent). */
-export function split(n: LNode | undefined, at: string | undefined, sid: string, dir: "row" | "column"): LNode {
+/** Split the pane `at`, putting `sid` after it, or before it with `before` (or append to root if `at` is absent). */
+export function split(n: LNode | undefined, at: string | undefined, sid: string, dir: "row" | "column", before = false): LNode {
   if (!n) return leaf(sid);
   if (!at || !leaves(n).includes(at)) {
     return normalize({ t: "split", dir, sizes: [0.5, 0.5], kids: [n, leaf(sid)] });
   }
   const go = (x: LNode): LNode => {
-    if (x.t === "leaf") return x.sid === at ? { t: "split", dir, sizes: [0.5, 0.5], kids: [x, leaf(sid)] } : x;
+    if (x.t === "leaf") return x.sid === at ? { t: "split", dir, sizes: [0.5, 0.5], kids: before ? [leaf(sid), x] : [x, leaf(sid)] } : x;
     return { ...x, kids: x.kids.map(go) };
   };
   return normalize(go(n));

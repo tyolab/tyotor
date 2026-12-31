@@ -78,6 +78,9 @@ body.dragging .xterm { pointer-events: none; }
 .pane { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; border: 1px solid var(--line); border-radius: 5px; overflow: hidden; background: #0f1218; }
 .pane.focused { border-color: var(--focus); }
 .pane.drop { outline: 2px dashed var(--accent); }
+.pane.drop-l, .pane.drop-r, .pane.drop-t, .pane.drop-b { position: relative; }
+.pane.drop-l::after, .pane.drop-r::after, .pane.drop-t::after, .pane.drop-b::after { content: ""; position: absolute; background: #5fd3a233; border: 2px dashed var(--accent); pointer-events: none; z-index: 5; }
+.pane.drop-l::after { inset: 0 50% 0 0; } .pane.drop-r::after { inset: 0 0 0 50%; } .pane.drop-t::after { inset: 0 0 50% 0; } .pane.drop-b::after { inset: 50% 0 0 0; }
 body.broadcasting .pane.focused { border-color: var(--bad); }
 .pane-head { display: flex; align-items: center; gap: 6px; padding: 2px 6px; white-space: nowrap; overflow: hidden; min-width: 0; background: var(--panel2); font-size: 12px; flex: none; cursor: grab; user-select: none; }
 .pane.focused .pane-head { background: #1d2a44; }
