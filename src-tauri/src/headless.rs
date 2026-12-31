@@ -634,6 +634,49 @@ pub fn console() {
 /// `tyotor add …`: put an existing agent conversation on the deck under a project (created
 /// if missing). With a running GUI it's handed over (the GUI owns state, and `--start`
 /// resumes it in the owning window); without one, state is written directly.
+/// `tyotor send <agent> <text…>`: type a prompt into a running agent and press Enter.
+/// For agents handing work to each other; exit code 1 when nothing was sent.
+pub fn send_cli(args: &[String]) -> bool {
+    let (Some(want), text) = (args.first(), args.get(1..).unwrap_or(&[]).join(" ")) else {
+        eprintln!("usage: tyotor send <name | handle | session id> <text…>");
+        return false;
+    };
+    if text.trim().is_empty() {
+        eprintln!("usage: tyotor send <name | handle | session id> <text…>");
+        return false;
+    }
+    let st = load();
+    let set = settings(&st);
+    let hits: Vec<usize> = ordered(&st).into_iter().filter(|&i| {
+        let s = &st["sessions"][i];
+        [str_(s, "name"), str_(s, "agent"), str_(s, "tmuxName"), str_(s, "id"), str_(s, "sessionId")].iter().any(|x| x == want)
+    }).collect();
+    let i = match hits.as_slice() {
+        [i] => *i,
+        [] => {
+            eprintln!("tyotor send: no agent called '{want}' on the deck (tyotor list shows them)");
+            return false;
+        }
+        _ => {
+            eprintln!("tyotor send: '{want}' matches {} agents: use the session id (tyotor list)", hits.len());
+            return false;
+        }
+    };
+    let s = &st["sessions"][i];
+    let tname = tmux_name_of(s, &set);
+    if tmux_sessions(&set).contains(&tname) {
+        send_keys(&set, &tname, &text, true);
+        println!("sent to {}", str_(s, "name"));
+        return true;
+    }
+    if ctl::gui_running() && ctl::request(json!({"cmd": "send", "id": str_(s, "id"), "text": text})).is_ok() {
+        println!("sent to {} (via the running Tyotor)", str_(s, "name"));
+        return true;
+    }
+    eprintln!("tyotor send: {} is not running", str_(s, "name"));
+    false
+}
+
 pub fn add_cli(args: &[String]) {
     let mut req = json!({"cmd": "add-session", "profile": "claude"});
     let mut it = args.iter();

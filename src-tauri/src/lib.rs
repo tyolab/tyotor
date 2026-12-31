@@ -227,6 +227,12 @@ pub fn cli() -> bool {
             let _ = ctl::request(serde_json::json!({"cmd": "rooms-changed", "room": args.get(2)}));
             true
         }
+        Some("send") => {
+            if !headless::send_cli(args.get(2..).unwrap_or(&[])) {
+                std::process::exit(1);
+            }
+            true
+        }
         Some("statusline") => {
             limits::statusline_cli();
             true
@@ -287,8 +293,13 @@ pub fn cli() -> bool {
             true
         }
         Some("--help") | Some("-h") => {
-            println!("tyotor                   launch the GUI\ntyotor --quick           show / hide the drop-down quick terminal (bind it to a global hotkey in your desktop's keyboard settings)\ntyotor --version         this build, and the build of the running window\ntyotor quit | restart    close every window of the running Tyotor (agents under tmux keep running) / and start the build on disk\ntyotor restore           start every autostart agent under tmux (no GUI; e.g. at login)\ntyotor daemon            run scheduled prompts while no window is open (started for you in the `scheduler` tmux session)\ntyotor remote            open the supervisor console (use over ssh / Reach)\ntyotor console           the console itself (numbered menu)\ntyotor add --project P --name N --sid ID [--handle H] [--cwd D] [--group G] [--rooms a,b] [--args '...'] [--start]\n                         put an existing agent conversation on the deck (resumes it with --start)\ntyotor scan --all [--hibernate] [--apply]   every conversation on this machine (unmatched → Default workspace)\ntyotor scan --dir D --project P [--since 14d] [--rooms a,b] [--args '…'] [--apply]\n                         find agent conversations under D, name them, infer handles, add to P\ntyotor remove --sid ID | --name N    take an entry off the deck (no process stopped, conversation kept)\ntyotor search <text> [--since 30d] [--dir D] [--tools] [--regex] [--json]\n                         full-text search over every conversation on this machine\ntyotor boxes <host>…     tmux sessions / Tyotor agents on other machines (what 'Remote box… (ssh)' lists)\ntyotor play [agent|file] [--speed 2] [--list]   replay a recorded session (agents with ⏺ Record on)\ntyotor peek <name|sid>   what a conversation is about (title, first/last prompts)\ntyotor notify [msg]      from an agent hook: flag this pane + desktop notification\ntyotor list           print workspace/group/name/session table\ntyotor attach <name>  attach to an agent's tmux session (ssh-friendly)\ntyotor import         print running agent sessions (JSON)\n\nstate: {}", state_path().display());
+            println!("tyotor                   launch the GUI\ntyotor --quick           show / hide the drop-down quick terminal (bind it to a global hotkey in your desktop's keyboard settings)\ntyotor --version         this build, and the build of the running window\ntyotor quit | restart    close every window of the running Tyotor (agents under tmux keep running) / and start the build on disk\ntyotor restore           start every autostart agent under tmux (no GUI; e.g. at login)\ntyotor daemon            run scheduled prompts while no window is open (started for you in the `scheduler` tmux session)\ntyotor remote            open the supervisor console (use over ssh / Reach)\ntyotor console           the console itself (numbered menu)\ntyotor add --project P --name N [--sid ID] [--handle H] [--cwd D] [--group G] [--rooms a,b] [--args '...'] [--job '…'] [--start]\n                         put an agent on the deck: with --sid an existing conversation, without it a new agent (--job is its first prompt)\ntyotor send <agent> <text…>   type a prompt into a running agent and press Enter (name, handle or session id)\ntyotor scan --all [--hibernate] [--apply]   every conversation on this machine (unmatched → Default workspace)\ntyotor scan --dir D --project P [--since 14d] [--rooms a,b] [--args '…'] [--apply]\n                         find agent conversations under D, name them, infer handles, add to P\ntyotor remove --sid ID | --name N    take an entry off the deck (no process stopped, conversation kept)\ntyotor search <text> [--since 30d] [--dir D] [--tools] [--regex] [--json]\n                         full-text search over every conversation on this machine\ntyotor boxes <host>…     tmux sessions / Tyotor agents on other machines (what 'Remote box… (ssh)' lists)\ntyotor play [agent|file] [--speed 2] [--list]   replay a recorded session (agents with ⏺ Record on)\ntyotor peek <name|sid>   what a conversation is about (title, first/last prompts)\ntyotor notify [msg]      from an agent hook: flag this pane + desktop notification\ntyotor list           print workspace/group/name/session table\ntyotor attach <name>  attach to an agent's tmux session (ssh-friendly)\ntyotor import         print running agent sessions (JSON)\n\nstate: {}", state_path().display());
             true
+        }
+        // a mistyped or not-yet-existing command must never fall through to "open a window"
+        Some(x) if !x.starts_with('-') => {
+            eprintln!("tyotor: unknown command '{x}' (tyotor --help lists them)");
+            std::process::exit(2);
         }
         _ => false,
     }
