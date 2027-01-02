@@ -1018,6 +1018,7 @@ listen<LiveAgent[]>("agent-info", (ev) => {
   for (const li of ev.payload) {
     const s = sess(li.id), rt = RT.get(li.id);
     if (!s || !rt) continue;
+    if (modelLabel(li.usage) !== modelLabel(rt.live?.usage)) dirty = true;
     rt.live = li;
     if (li.sessionId && li.sessionId !== s.sessionId) {
       s.sessionId = li.sessionId; // e.g. after /clear — resume the *current* conversation next time
@@ -3384,7 +3385,7 @@ function renderHeads() {
       rt.unverified && rt.running ? h("span", { class: "chip missing", title: `Parley hasn't confirmed "${realId(s)}" for this pane (gateway unreachable or the id was refused). It runs as "${handle(s)}"; Tyotor retries every 90 s.` }, ["⚠ identity unverified"]) : "",
       ROOMS.identity[handle(s)] === false ? h("span", { class: "chip missing", title: `Parley downgraded "${handle(s)}" to the box id — handle must be "${ROOMS.box}" or "${ROOMS.box}-…"` }, ["⚠ identity"]) : "",
       s.profile !== "shell" && s.profile !== "attach" ? roomChips(s) : "",
-      h("span", { class: "pm" }, [`${s.profile}${rt.mode ? " · " + rt.mode : ""}`]),
+      h("span", { class: "pm", title: rt.running && rt.live?.usage?.model ? `model: ${rt.live.usage.model}${rt.live.usage.effort ? "\neffort: " + rt.live.usage.effort : ""}\n(from the agent's transcript: updates after each reply)` : "" }, [`${s.profile}${rt.running ? modelLabel(rt.live?.usage) : ""}${rt.mode ? " · " + rt.mode : ""}`]),
       S.ui.broadcast !== "off" && focusedId && broadcastTargets(sess(focusedId)!).some((x) => x.id === id) ? h("span", { class: "bc", title: `broadcast: ${S.ui.broadcast}` }, ["📡"]) : "",
       h("span", { class: "sp" }),
       (s.schedules ?? []).some((x) => x.on) ? h("button", { class: "clock", title: `scheduled: ${(s.schedules ?? []).filter((x) => x.on).map((x) => `${x.cron}${x.tz ? " " + x.tz : ""} → next ${nextRunText(x)}`).join("\n")}`, onclick: () => schedulesDialog(s) }, ["⏰"]) : "",
@@ -3407,6 +3408,13 @@ function renderHeads() {
       h("button", { title: "menu", onclick: (e: MouseEvent) => sessMenu(e, s) }, ["⋯"]),
     );
   }
+}
+
+/** " · opus 5.5 · high" from a transcript's model id + effort ("" when not known yet) */
+function modelLabel(u?: { model: string; effort?: string }): string {
+  if (!u?.model) return "";
+  const m = u.model.replace(/^claude-/, "").replace(/-\d{8}$/, "").replace(/-(\d+)-(\d+)$/, " $1.$2");
+  return ` · ${m}${u.effort ? " · " + u.effort : ""}`;
 }
 
 function toggleZoom(id: string) {

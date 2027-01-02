@@ -12,6 +12,8 @@ use std::path::PathBuf;
 #[serde(rename_all = "camelCase")]
 pub struct Usage {
     pub model: String,
+    /// reasoning effort of the last turn (Claude `effort`, Codex turn_context `effort`); "" when unknown
+    pub effort: String,
     pub ctx_tokens: u64,
     pub ctx_window: u64,
     pub ctx_pct: f64,
@@ -60,6 +62,7 @@ struct FileState {
     kind: String,
     offset: u64,
     model: String,
+    effort: String,
     ctx_tokens: u64,
     ctx_window: u64,
     /// today's messages: id -> (tokens, cost); re-written as a message streams
@@ -129,7 +132,7 @@ impl Tracker {
             let path = find_transcript(kind, sid)?;
             let len = std::fs::metadata(&path).ok()?.len();
             self.files.insert(sid.to_string(), FileState {
-                path, kind: kind.into(), offset: len.saturating_sub(FIRST_READ_MAX), model: String::new(),
+                path, kind: kind.into(), offset: len.saturating_sub(FIRST_READ_MAX), model: String::new(), effort: String::new(),
                 ctx_tokens: 0, ctx_window: 0, today: HashMap::new(), day: String::new(), seq: 0,
             });
         }
@@ -167,6 +170,7 @@ impl Tracker {
         let cost: Option<f64> = f.today.values().map(|(_, c)| *c).collect::<Option<Vec<f64>>>().map(|v| v.iter().sum());
         Some(Usage {
             model: f.model.clone(),
+            effort: f.effort.clone(),
             ctx_tokens: f.ctx_tokens,
             ctx_window: win,
             ctx_pct: (f.ctx_tokens as f64 / win as f64 * 100.0).min(100.0),
@@ -207,8 +211,14 @@ fn ingest(f: &mut FileState, v: &Value, tk: &Tracker, today: &str, prices: &[Pri
         if !u.is_object() {
             return;
         }
-        if let Some(model) = m["model"].as_str() {
-            f.model = model.to_string();
+        // a subagent's reply (sidechain) can use another model: keep the agent's own
+        if v["isSidechain"].as_bool() != Some(true) {
+            if let Some(model) = m["model"].as_str() {
+                f.model = model.to_string();
+            }
+            if let Some(e) = v["effort"].as_str() {
+                f.effort = e.to_string();
+            }
         }
         let n = |k: &str| u[k].as_u64().unwrap_or(0);
         let (inp, cr, cw, out) = (n("input_tokens"), n("cache_read_input_tokens"), n("cache_creation_input_tokens"), n("output_tokens"));
@@ -226,6 +236,9 @@ fn ingest(f: &mut FileState, v: &Value, tk: &Tracker, today: &str, prices: &[Pri
             (Some("turn_context"), _) => {
                 if let Some(model) = v["payload"]["model"].as_str() {
                     f.model = model.to_string();
+                }
+                if let Some(e) = v["payload"]["effort"].as_str() {
+                    f.effort = e.to_string();
                 }
             }
             (Some("event_msg"), Some("token_count")) => {
@@ -283,5 +296,23 @@ mod tests {
         assert_eq!(t.local_day("2026-12-10T23:26:41.339Z"), "2026-12-11"); // +10:00
         assert_eq!(t.local_day("2026-12-10T05:00:00Z"), "2026-12-10");
         assert_eq!(day_of(0), "1970-01-01");
+    }
+
+    fn state(kind: &str) -> FileState {
+        FileState { path: PathBuf::new(), kind: kind.into(), offset: 0, model: String::new(), effort: String::new(), ctx_tokens: 0, ctx_window: 0, today: HashMap::new(), day: String::new(), seq: 0 }
+    }
+
+    #[test]
+    fn model_and_effort() {
+        let tk = Tracker { files: HashMap::new(), tz_offset_s: 0 };
+        let mut c = state("claude");
+        let main = serde_json::json!({"type":"assistant","effort":"medium","message":{"model":"claude-opus-5-5","usage":{"input_tokens":5}}});
+        let side = serde_json::json!({"type":"assistant","isSidechain":true,"effort":"low","message":{"model":"claude-haiku-5-5","usage":{"input_tokens":5}}});
+        ingest(&mut c, &main, &tk, "x", &[]);
+        ingest(&mut c, &side, &tk, "x", &[]);
+        assert_eq!((c.model.as_str(), c.effort.as_str()), ("claude-opus-5-5", "medium"));
+        let mut x = state("codex");
+        ingest(&mut x, &serde_json::json!({"type":"turn_context","payload":{"model":"gpt-6.3-astra","effort":"xhigh"}}), &tk, "x", &[]);
+        assert_eq!((x.model.as_str(), x.effort.as_str()), ("gpt-6.3-astra", "xhigh"));
     }
 }
